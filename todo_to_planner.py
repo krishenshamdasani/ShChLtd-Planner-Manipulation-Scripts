@@ -20,11 +20,7 @@ worker deletes a To Do task, at the owner's request.
 After setting the repeat the worker reads the Planner task back and logs whether the repeat
 is really there. If it isn't, the Planner task stays one-off, the To Do series is left in place
 (and skipped from then on), and the log says so.
-
-Plan B, off unless RECURRENCE_REMINDER=1: instead of leaving the To Do series, add a starred,
-daily-repeating reminder to the default To Do list, "Make a planned entry recurring
-<weekly/monthly/...>: <title>", linked to the Planner task, then delete the series.
-(Graph can't add a task to My Day.)
+A parked Plan B for that case (a To Do reminder instead) is in parked/recurrence_reminder.py.
 
 Progress per task is saved in a state file, so a run that dies half-way resumes the same
 task on the next run instead of creating a second Planner task.
@@ -92,7 +88,6 @@ class Config:
     attachments_folder: str = "Attachments from To Do move"
     poll_minutes: float = 15
     tz_name: str = "Europe/London"
-    recurrence_reminder: bool = False  # Plan B; off until the owner says otherwise
     data_dir: Path = field(default_factory=lambda: HERE)
 
     @classmethod
@@ -112,7 +107,6 @@ class Config:
             poll_minutes=float(os.getenv("POLL_MINUTES", "15")),
             tz_name=os.getenv("TZ_NAME", "Europe/London"),
             data_dir=Path(os.getenv("WORKER_DATA_DIR", str(HERE))),
-            recurrence_reminder=os.getenv("RECURRENCE_REMINDER", "").lower() in ("1", "true", "yes"),
         )
 
 
@@ -310,10 +304,6 @@ def repeat_word(todo_pattern: dict) -> str:
     return {"day": "daily"}.get(unit, unit + "ly") if n == 1 else f"every {n} {unit}s"
 
 
-def planner_task_url(tenant_id: str, planner_id: str) -> str:
-    return f"https://tasks.office.com/{tenant_id}/Home/Task/{planner_id}"
-
-
 def planner_priority(importance: str | None) -> int:
     return {"high": 3, "low": 9}.get((importance or "").lower(), 5)
 
@@ -482,11 +472,9 @@ class Mover:
                 logger.info("Repeat OK in Planner (%s): %s", detail, title)
             else:
                 logger.error("Repeat FAILED in Planner: %s (%s)", title, detail)
-                if not self.cfg.recurrence_reminder:
-                    self.state.put(todo_id, recurrence_failed=True)
-                    logger.error("Left the recurring task in To Do; Planner has a one-off copy: %s", title)
-                    return
-                self.add_recurrence_reminder(task, title, planner_id)
+                self.state.put(todo_id, recurrence_failed=True)
+                logger.error("Left the recurring task in To Do; Planner has a one-off copy: %s", title)
+                return
             entry = self.state.put(todo_id, recurrence_done=True)
 
         if recurrence:
@@ -520,29 +508,6 @@ class Mover:
             return False, f"Planner repeats {detail}, To Do repeated {repeat_word(todo_pattern)}"
         nxt = (schedule.get("nextOccurrenceDateTime") or "")[:10]
         return True, detail + (f", next {nxt}" if nxt else "")
-
-    def add_recurrence_reminder(self, task: dict, title: str, planner_id: str) -> None:
-        """Plan B: a starred, daily To Do in the default list asking for the repeat to be set."""
-        lists = self.g.get_all("/me/todo/lists")
-        default = next((l for l in lists if l.get("wellknownListName") == "defaultList"), None)
-        if default is None:
-            raise RuntimeError("No default To Do list for the repeat reminder")
-        pattern = (task.get("recurrence") or {}).get("pattern") or {}
-        word = repeat_word(pattern)
-        url = planner_task_url(self.cfg.tenant_id, planner_id)
-        today = self.today().isoformat()
-        days = ", ".join(d.capitalize() for d in pattern.get("daysOfWeek") or [])
-        self.g.request("POST", f"/me/todo/lists/{default['id']}/tasks", body={
-            "title": f"Make a planned entry recurring {word}: {title}"[:PLANNER_TITLE_MAX],
-            "importance": "high",
-            "body": {"contentType": "text", "content":
-                     f"Set Repeat = {word}{' on ' + days if days else ''} on the Planner task:\n{url}\n\n"
-                     "Complete this once done (it repeats daily until then)."},
-            "dueDateTime": {"dateTime": f"{today}T00:00:00", "timeZone": self.cfg.tz_name},
-            "recurrence": {"pattern": {"type": "daily", "interval": 1},
-                           "range": {"type": "noEnd", "startDate": today}},
-            "linkedResources": [{"webUrl": url, "applicationName": "Planner", "displayName": title}],
-        })
 
     # -- SharePoint --
 

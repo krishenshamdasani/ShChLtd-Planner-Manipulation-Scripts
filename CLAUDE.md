@@ -37,9 +37,10 @@ flaky and hard to change. Decisions made with the owner:
   series lives only in Planner. (Changed 28-Nov-26 from "move each occurrence when due".)
   The repeat is read back and logged `Repeat OK in Planner (...)` / `Repeat FAILED in Planner`;
   on failure the To Do series is left in place and skipped. Owner is watching the beta API for a
-  few weeks; don't turn Plan B on until they say. Plan B (`RECURRENCE_REMINDER=1`), if Planner refuses the repeat: Planner task stays one-off and a starred, daily-repeating
-  reminder "Make a planned entry recurring <word>: <title>" with a link to the Planner task goes
-  in the default To Do list (not the move list, or it would be moved). Graph has no My Day.
+  few weeks. Plan B is parked (not imported) in `parked/recurrence_reminder.py`, tested by
+  `tests/test_recurrence_reminder.py`; wire it in only when the owner says. It adds a starred,
+  daily-repeating To Do reminder "Make a planned entry recurring <word>: <title>" linked to the
+  Planner task, in the default list (not the move list, or it would be moved). Graph has no My Day.
 - Per-task state file makes reruns resume without duplicate Planner tasks.
 - Planner plan: `PLANNER_PLAN_ID` (the old flow used plan `Zfl6utBymEy9ClrC2bM7PpgAEKnm`,
   group `7a63d853-ff33-4d84-a905-7a0f0cd8b209`); no bucket set unless `PLANNER_BUCKET_ID`.

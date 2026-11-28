@@ -34,11 +34,12 @@ After setting the repeat the worker reads the Planner task back and logs
 <title> (<reason>)`. On a failure the Planner task stays one-off and the To Do series is left
 where it is (and skipped from then on), so nothing is lost.
 
-Plan B, only with `RECURRENCE_REMINDER=1` (off for now, while the beta API is being watched):
-on a failure the Planner task stays one-off, and a starred, daily
-reminder "Make a planned entry recurring <weekly/monthly/...>: <title>" goes into your default
-To Do list (Tasks), linked to the Planner task. Complete it once you've set the repeat by hand.
-Graph can't put tasks in My Day. If Graph is down (5xx), nothing changes and the move is retried. Progress is saved per task in
+A Plan B is parked, not live, in `parked/recurrence_reminder.py` (with how to wire it in): on a
+failure it would add a starred, daily reminder "Make a planned entry recurring <weekly/...>:
+<title>" to your default To Do list, linked to the Planner task. If Graph is down (5xx),
+nothing changes and the move is retried next run.
+
+Progress is saved per task in
 `todo_worker_state.json`, so a failed run resumes the same task without creating a duplicate.
 
 The To Do API only takes delegated tokens, so the worker signs in as you (device code) and keeps

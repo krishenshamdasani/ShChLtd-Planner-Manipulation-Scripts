@@ -217,26 +217,6 @@ class MoverTests(unittest.TestCase):
         self.assertIn("Repeat FAILED in Planner: Pay VAT (Planner task has no repeat", "\n".join(logs.output))
         self.assertIn("T1", fake.tasks)
 
-    def test_refused_recurrence_adds_starred_daily_reminder(self):
-        self.cfg.recurrence_reminder = True
-        t = task("T1", "Pay VAT", recurrence={"pattern": {"type": "weekly", "interval": 1,
-                                                          "daysOfWeek": ["saturday"]}})
-        fake = FakeGraph([t], fail_recurrence=1)
-        self.assertEqual(self.mover(fake).run_once(), 1)
-        self.assertEqual(fake.recurrence, {})
-        self.assertNotIn("T1", fake.tasks)
-        [r] = fake.reminders
-        url = "https://tasks.office.com/t/Home/Task/P1"
-        self.assertEqual(r["title"], "Make a planned entry recurring weekly: Pay VAT")
-        self.assertEqual(r["importance"], "high")
-        self.assertEqual(r["recurrence"]["pattern"], {"type": "daily", "interval": 1})
-        self.assertEqual(r["dueDateTime"]["dateTime"], "2026-11-28T00:00:00")
-        self.assertEqual(r["linkedResources"][0]["webUrl"], url)
-        self.assertIn(url, r["body"]["content"])
-        self.assertIn("weekly on Saturday", r["body"]["content"])
-        self.mover(fake).run_once()
-        self.assertEqual(len(fake.reminders), 1)
-
     def test_repeat_word(self):
         self.assertEqual(w.repeat_word({"type": "daily", "interval": 1}), "daily")
         self.assertEqual(w.repeat_word({"type": "weekly", "interval": 1}), "weekly")
