@@ -1,3 +1,4 @@
+import base64
 import json
 import tempfile
 import unittest
@@ -92,14 +93,23 @@ class FakeGraph:
                 return FakeResponse(204)
         if method == "POST" and path == "/me/todo/lists/KEEP/tasks":
             cid = f"C{len(self.copies) + 1}"
-            self.copies[cid] = {**body, "steps": []}
+            self.copies[cid] = {**body, "steps": [], "attachments": []}
             return FakeResponse(201, {"id": cid, **body})
         if method == "POST" and path.startswith("/me/todo/lists/KEEP/tasks/"):
-            self.copies[path.split("/")[6]]["steps"].append(body)
+            kind = "attachments" if path.endswith("/attachments") else "steps"
+            self.copies[path.split("/")[6]][kind].append(body)
             return FakeResponse(201, body)
         if method == "POST" and path == "/me/todo/lists/DEF/tasks":
             self.reminders.append(body)
             return FakeResponse(201, {"id": "R1", **body})
+        if path.startswith("/planner/tasks/") and path.count("/") == 3:
+            pid = path.split("/")[3]
+            if method == "GET":
+                return FakeResponse(200, {"id": pid, "@odata.etag": 'W/"p"'})
+            if method == "DELETE":
+                assert headers["If-Match"] == 'W/"p"'
+                del self.planner[pid]
+                return FakeResponse(204)
         if method == "POST" and path == "/planner/tasks":
             pid = f"P{len(self.planner) + 1}"
             self.planner[pid] = body
@@ -229,28 +239,55 @@ class MoverTests(unittest.TestCase):
             self.mover(FakeGraph([t])).run_once()
         self.assertIn("Repeat OK in Planner (weekly on Saturday): Pay VAT", "\n".join(logs.output))
 
-    def test_refused_recurrence_without_plan_b_leaves_series_in_todo(self):
+    def test_unrepeatable_pattern_is_not_moved_but_parked_with_its_repeat(self):
+        rec = {"pattern": {"type": "weekly", "interval": 3, "daysOfWeek": ["friday", "saturday"]},
+               "range": {"type": "noEnd", "startDate": "2026-11-28"}}
+        t = task("T1", "recurring test", recurrence=rec, hasAttachments=True,
+                 dueDateTime={"dateTime": "2026-11-28T00:00:00.0000000", "timeZone": "UTC"})
+        fake = FakeGraph([t], steps={"T1": [{"displayName": "a", "isChecked": False}]},
+                         attachments={"T1": [{"id": "A1", "name": "x.pdf", "contentType": "application/pdf"}]})
+        with self.assertLogs("todo_to_planner", "INFO") as logs:
+            self.mover(fake).run_once()
+        out = "\n".join(logs.output)
+        self.assertIn("Repeat FAILED in Planner, not moved: recurring test (Planner can't repeat every 3 weeks", out)
+        self.assertNotIn("Sat 28-Nov-26", out)
+        self.assertEqual(fake.planner, {})          # nothing created in Planner
+        self.assertEqual(fake.files, {})            # nothing uploaded to SharePoint
+        self.assertNotIn("T1", fake.tasks)
+        [c] = fake.copies.values()
+        self.assertEqual(c["title"], "[MOVE FAIL recurrence] recurring test")
+        self.assertEqual(c["recurrence"], rec)      # the series carries on in From Thoughts App
+        self.assertEqual(c["steps"], [{"displayName": "a", "isChecked": False}])
+        self.assertEqual(c["attachments"][0]["name"], "x.pdf")
+        self.assertEqual(c["attachments"][0]["contentBytes"], base64.b64encode(b"bytes-of-A1").decode())
+
+    def test_refused_repeat_removes_own_planner_task_and_parks_series(self):
         t = task("T1", "Pay VAT", recurrence={"pattern": {"type": "weekly", "interval": 1}})
         fake = FakeGraph([t], fail_recurrence=1)
         with self.assertLogs("todo_to_planner", "INFO") as logs:
             self.mover(fake).run_once()
-        out = "\n".join(logs.output)
-        self.assertIn("Repeat FAILED in Planner: Pay VAT", out)
-        self.assertNotIn("Sat 28-Nov-26", out)
-        self.assertEqual(fake.tasks["T1"]["status"], "notStarted")  # series untouched
+        self.assertIn("Repeat FAILED in Planner, not moved: Pay VAT", "\n".join(logs.output))
+        self.assertEqual(fake.planner, {})          # its own one-off Planner task removed
+        self.assertNotIn("T1", fake.tasks)
+        [c] = fake.copies.values()
+        self.assertEqual(c["title"], "[MOVE FAIL recurrence] Pay VAT")
         self.assertEqual(fake.reminders, [])
-        calls = len(fake.calls)
-        self.mover(fake).run_once()  # skipped from now on: no retry, no second Planner task
-        self.assertEqual(list(fake.planner), ["P1"])
-        self.assertFalse([c for c in fake.calls[calls:] if c[0] != "GET"])
 
     def test_silently_ignored_recurrence_counts_as_failed(self):
         t = task("T1", "Pay VAT", recurrence={"pattern": {"type": "daily", "interval": 1}})
         fake = FakeGraph([t], ignore_recurrence=True)
         with self.assertLogs("todo_to_planner", "INFO") as logs:
             self.mover(fake).run_once()
-        self.assertIn("Repeat FAILED in Planner: Pay VAT (Planner task has no repeat", "\n".join(logs.output))
-        self.assertIn("T1", fake.tasks)
+        self.assertIn("(Planner task has no repeat", "\n".join(logs.output))
+        self.assertEqual(fake.planner, {})
+        self.assertEqual([c["title"] for c in fake.copies.values()], ["[MOVE FAIL recurrence] Pay VAT"])
+
+    def test_planner_can_repeat(self):
+        self.assertTrue(w.planner_can_repeat({"type": "weekly", "interval": 3, "daysOfWeek": ["friday"]})[0])
+        self.assertTrue(w.planner_can_repeat({"type": "weekly", "interval": 1,
+                                              "daysOfWeek": ["monday", "friday"]})[0])
+        self.assertFalse(w.planner_can_repeat({"type": "weekly", "interval": 2,
+                                               "daysOfWeek": ["monday", "friday"]})[0])
 
     def test_repeat_word(self):
         self.assertEqual(w.repeat_word({"type": "daily", "interval": 1}), "daily")

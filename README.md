@@ -30,14 +30,19 @@ A recurring task moves as a whole series, straight away: the Planner task gets t
 none), and the To Do task is then deleted so To Do stops creating occurrences.
 
 After setting the repeat the worker reads the Planner task back and logs
-`Repeat OK in Planner (weekly on Saturday, next ...): <title>` or `Repeat FAILED in Planner:
-<title> (<reason>)`. On a failure the Planner task stays one-off and the To Do series is left
-where it is (and skipped from then on), so nothing is lost.
+`Repeat OK in Planner (weekly on Saturday, next ...): <title>`.
+
+If Planner can't hold the repeat (weekly on several days every 2+ weeks is the known case,
+caught before anything is created; or Planner refuses or drops it), the task is NOT moved: it
+is copied, repeat included, into `FAIL_LIST` (default "From Thoughts App") as
+"[MOVE FAIL recurrence] <title>", and the original is deleted, so the series carries on there.
+Any one-off Planner task the worker made for it is removed. The log says
+`Repeat FAILED in Planner, not moved: <title> (<reason>)`.
 
 While testing, a recurring task is first copied (Graph can't move tasks between lists) into
-`KEEP_COPY_LIST` (default "From Thoughts App") as "MOVED <title>", with notes, steps, due date,
-star and repeat (attachments stay in SharePoint/Planner). If that list isn't found, the original
-isn't deleted.
+`KEEP_COPY_LIST` (default "From Thoughts App") as "MOVED <title>". Copies carry notes, steps,
+due date, star, repeat and attachments (up to 3 MB each). If the list isn't found or an
+attachment is too big, the original isn't deleted and the log says why.
 
 A Plan B is parked, not live, in `parked/recurrence_reminder.py` (with how to wire it in): on a
 failure it would add a starred, daily reminder "Make a planned entry recurring <weekly/...>:

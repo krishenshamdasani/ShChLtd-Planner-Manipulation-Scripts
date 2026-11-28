@@ -35,8 +35,11 @@ flaky and hard to change. Decisions made with the owner:
 - Recurring tasks move as a whole series, immediately: the Planner task gets the same repeat
   (Planner recurrence, Graph beta; To Do end dates dropped) and the To Do task is deleted, so the
   series lives only in Planner. (Changed 28-Nov-26 from "move each occurrence when due".)
-  The repeat is read back and logged `Repeat OK in Planner (...)` / `Repeat FAILED in Planner`;
-  on failure the To Do series is left in place and skipped. Owner is watching the beta API for a
+  The repeat is read back and logged `Repeat OK in Planner (...)`. If Planner can't hold it
+  (weekly, several days, every 2+ weeks: checked up front; or refused/dropped), the task is NOT
+  moved: copied with its repeat into `FAIL_LIST` ("From Thoughts App") as
+  "[MOVE FAIL recurrence] <title>", original deleted, the worker's own one-off Planner task
+  removed; log `Repeat FAILED in Planner, not moved`. (Owner's decision 28-Nov-26.) Owner is watching the beta API for a
   few weeks. Plan B is parked (not imported) in `parked/recurrence_reminder.py`, tested by
   `tests/test_recurrence_reminder.py`; wire it in only when the owner says. It adds a starred,
   daily-repeating To Do reminder "Make a planned entry recurring <word>: <title>" linked to the
@@ -49,6 +52,6 @@ Done 28-Nov-26: app registration, Railway service (volume `/data`), sign-in, Pow
 flow switched off. Now: owner testing with copies of tasks, `POLL_MINUTES=1` set on Railway
 for testing (remove afterwards), watching `Repeat OK/FAILED in Planner` log lines.
 Testing safety net: before deleting a recurring To Do task, a copy titled "MOVED <title>"
-(notes, steps, due, star, repeat; not attachments) goes to `KEEP_COPY_LIST`, default
+(notes, steps, due, star, repeat, attachments up to 3 MB) goes to `KEEP_COPY_LIST`, default
 "From Thoughts App" in code. Graph can't move tasks between lists. When testing ends, change the
 default to "" (owner's call).

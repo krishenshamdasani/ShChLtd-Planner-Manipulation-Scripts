@@ -20,6 +20,11 @@ worker deletes a To Do task, at the owner's request.
 After setting the repeat the worker reads the Planner task back and logs whether the repeat
 is really there. If it isn't, the Planner task stays one-off, the To Do series is left in place
 (and skipped from then on), and the log says so.
+A recurring task whose repeat Planner can't hold (weekly on several days every 2+ weeks, or
+Planner refusing it) is NOT moved: it is copied, repeat and all, into FAIL_LIST (default
+"From Thoughts App") as "[MOVE FAIL recurrence] <title>" and the original deleted, so the
+series carries on there. A Planner task the worker made for it is deleted again.
+
 While testing (KEEP_COPY_LIST set, default "From Thoughts App"), the recurring To Do task is
 copied into that list as "MOVED <title>" (notes, steps, due date, star, repeat) before the
 original is deleted, since Graph can't move a task between lists.
@@ -44,6 +49,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import base64
 import html
 import json
 import logging
@@ -73,6 +79,7 @@ SCOPES = ["Tasks.ReadWrite", "Sites.ReadWrite.All"]
 PLANNER_CHECKLIST_MAX = 20
 PLANNER_CHECKLIST_TITLE_MAX = 100
 PLANNER_TITLE_MAX = 255
+TODO_ATTACHMENT_MAX = 3 * 1024 * 1024  # To Do's limit for a one-shot attachment upload
 STATE_KEEP_DAYS = 60
 
 logger = logging.getLogger("todo_to_planner")
@@ -87,6 +94,7 @@ class Config:
     plan_id: str
     bucket_id: str = ""
     source_list: str = "Move to planner"
+    fail_list: str = "From Thoughts App"  # where recurring tasks Planner can't repeat go
     keep_copy_list: str = ""  # testing: copy deleted recurring tasks here as "MOVED <title>"
     sp_hostname: str = "krishenshamdasani.sharepoint.com"
     attachments_site_path: str = "/sites/Contractingtasks"
@@ -106,6 +114,7 @@ class Config:
             plan_id=os.environ["PLANNER_PLAN_ID"],
             bucket_id=os.getenv("PLANNER_BUCKET_ID", ""),
             source_list=os.getenv("TODO_SOURCE_LIST", "Move to planner"),
+            fail_list=os.getenv("FAIL_LIST", "From Thoughts App"),
             keep_copy_list=os.getenv("KEEP_COPY_LIST", "From Thoughts App"),
             sp_hostname=os.getenv("SP_SITE_HOSTNAME", "krishenshamdasani.sharepoint.com"),
             attachments_site_path=os.getenv("ATTACHMENTS_SITE_PATH", "/sites/Contractingtasks"),
@@ -310,6 +319,20 @@ def repeat_word(todo_pattern: dict) -> str:
     return {"day": "daily"}.get(unit, unit + "ly") if n == 1 else f"every {n} {unit}s"
 
 
+def planner_can_repeat(todo_pattern: dict) -> tuple[bool, str]:
+    """Planner's documented limits on recurrence patterns, checked before trying."""
+    kind = todo_pattern.get("type")
+    days = todo_pattern.get("daysOfWeek") or []
+    n = int(todo_pattern.get("interval") or 1)
+    if kind == "weekly" and len(days) > 1 and n > 1:
+        return False, f"Planner can't repeat every {n} weeks on {len(days)} days"
+    if kind in ("relativeMonthly", "relativeYearly") and len(days) > 1:
+        return False, "Planner can't repeat a relative month/year pattern on several days"
+    if kind not in PATTERN_FIELDS:
+        return False, f"Planner has no {kind!r} repeat"
+    return True, ""
+
+
 def planner_priority(importance: str | None) -> int:
     return {"high": 3, "low": 9}.get((importance or "").lower(), 5)
 
@@ -409,8 +432,6 @@ class Mover:
         tasks = self.g.get_all(base, params={"$filter": "status ne 'completed'"})
         moved = 0
         for task in tasks:
-            if (self.state.get(task["id"]) or {}).get("recurrence_failed"):
-                continue  # repeat couldn't be set; series left in To Do (already logged)
             try:
                 self.move_task(base, task)
                 moved += 1
@@ -433,6 +454,15 @@ class Mover:
             return
 
         entry = self.state.get(todo_id) or {}
+        recurrence = task.get("recurrence")
+        if recurrence and not entry.get("move_failed"):
+            ok, reason = planner_can_repeat(recurrence.get("pattern") or {})
+            if not ok:
+                entry = self.state.put(todo_id, move_failed=reason)
+        if entry.get("move_failed"):
+            self.fail_move(todo_id, task_url, task, steps, attachments, title, entry["move_failed"])
+            return
+
         planner_id = entry.get("planner_task_id")
         if not planner_id:
             new = {"planId": self.cfg.plan_id, "title": title,
@@ -466,7 +496,6 @@ class Mover:
                            headers={"If-Match": details["@odata.etag"], "Prefer": "return=minimal"})
             entry = self.state.put(todo_id, details_done=True)
 
-        recurrence = task.get("recurrence")
         if recurrence and not entry.get("recurrence_done"):
             try:
                 self.set_recurrence(planner_id, recurrence, due_date(task) or self.today())
@@ -478,15 +507,15 @@ class Mover:
             if ok:
                 logger.info("Repeat OK in Planner (%s): %s", detail, title)
             else:
-                logger.error("Repeat FAILED in Planner: %s (%s)", title, detail)
-                self.state.put(todo_id, recurrence_failed=True)
-                logger.error("Left the recurring task in To Do; Planner has a one-off copy: %s", title)
+                self.state.put(todo_id, move_failed=detail)
+                self.fail_move(todo_id, task_url, task, steps, attachments, title, detail)
                 return
             entry = self.state.put(todo_id, recurrence_done=True)
 
         if recurrence:
             if self.cfg.keep_copy_list and not entry.get("copy_done"):
-                self.keep_copy(todo_id, task, steps)
+                self.copy_task(todo_id, task_url, task, steps, attachments,
+                               self.cfg.keep_copy_list, "MOVED")
                 entry = self.state.put(todo_id, copy_done=True)
             # The whole series now lives in Planner; completing would spawn the next occurrence.
             self.g.request("DELETE", task_url)
@@ -504,26 +533,65 @@ class Mover:
         self.g.request("PATCH", url, body={"recurrence": {"schedule": schedule}},
                        headers={"If-Match": etag, "Prefer": "return=minimal"})
 
-    def keep_copy(self, todo_id: str, task: dict, steps: list[dict]) -> None:
-        """Testing safety net: a copy of the To Do task, titled "MOVED ...", in another list."""
-        list_id = self.find_list_id(self.cfg.keep_copy_list)
+    def fail_move(self, todo_id: str, task_url: str, task: dict, steps: list[dict],
+                  attachments: list[dict], title: str, reason: str) -> None:
+        """Planner can't hold this repeat: don't move it; park the series in FAIL_LIST instead."""
+        entry = self.state.get(todo_id) or {}
+        if not entry.get("fail_logged"):
+            logger.error("Repeat FAILED in Planner, not moved: %s (%s)", title, reason)
+            entry = self.state.put(todo_id, fail_logged=True)
+        planner_id = entry.get("planner_task_id")
+        if planner_id and not entry.get("planner_removed"):
+            # Only ever the one-off task this worker created for this To Do task moments ago.
+            try:
+                etag = self.g.request("GET", f"/planner/tasks/{planner_id}")["@odata.etag"]
+                self.g.request("DELETE", f"/planner/tasks/{planner_id}", headers={"If-Match": etag})
+            except GraphError as e:
+                if e.status != 404:
+                    raise
+            entry = self.state.put(todo_id, planner_removed=True)
+        if not entry.get("copy_done"):
+            self.copy_task(todo_id, task_url, task, steps, attachments,
+                           self.cfg.fail_list, "[MOVE FAIL recurrence]")
+            self.state.put(todo_id, copy_done=True)
+        self.g.request("DELETE", task_url)
+        self.state.put(todo_id, completed=True)
+
+    def copy_task(self, todo_id: str, task_url: str, task: dict, steps: list[dict],
+                  attachments: list[dict], list_name: str, prefix: str) -> None:
+        """Copy a To Do task (repeat, notes, steps, star, due, attachments) into another list.
+        Graph can't move tasks between lists, so this is followed by deleting the original."""
+        list_id = self.find_list_id(list_name)
         if not list_id:
-            raise RuntimeError(f"Keep-copy list {self.cfg.keep_copy_list!r} not found; not deleting")
-        copy = {"title": f"MOVED {task.get('title') or ''}".strip()[:PLANNER_TITLE_MAX],
+            raise RuntimeError(f"To Do list {list_name!r} not found; original not deleted")
+        copy = {"title": f"{prefix} {task.get('title') or ''}".strip()[:PLANNER_TITLE_MAX],
                 "importance": task.get("importance") or "normal"}
         for key in ("body", "dueDateTime", "recurrence", "categories"):
             if task.get(key):
                 copy[key] = task[key]
         base = f"/me/todo/lists/{list_id}/tasks"
-        new_id = (self.state.get(todo_id) or {}).get("copy_id")
+        entry = self.state.get(todo_id) or {}
+        new_id = entry.get("copy_id")
         if not new_id:  # a rerun after a failed step reuses the copy instead of making another
             new_id = self.g.request("POST", base, body=copy)["id"]
-            self.state.put(todo_id, copy_id=new_id)
-        for step in steps:
+            entry = self.state.put(todo_id, copy_id=new_id, copy_steps=0, copy_atts=0)
+        for step in steps[entry.get("copy_steps", 0):]:
             self.g.request("POST", f"{base}/{new_id}/checklistItems",
                            body={"displayName": step.get("displayName") or "",
                                  "isChecked": bool(step.get("isChecked"))})
-        logger.info("Kept a copy in %r: %s", self.cfg.keep_copy_list, copy["title"])
+            entry = self.state.put(todo_id, copy_steps=entry.get("copy_steps", 0) + 1)
+        for att in attachments[entry.get("copy_atts", 0):]:
+            content = self.g.request("GET", f"{task_url}/attachments/{att['id']}/$value", raw=True)
+            if len(content) > TODO_ATTACHMENT_MAX:
+                raise RuntimeError(f"Attachment {att.get('name')!r} is over 3 MB; original not deleted")
+            self.g.request("POST", f"{base}/{new_id}/attachments", body={
+                "@odata.type": "#microsoft.graph.taskFileAttachment",
+                "name": att.get("name") or "attachment",
+                "contentType": att.get("contentType") or "application/octet-stream",
+                "contentBytes": base64.b64encode(content).decode("ascii"),
+            })
+            entry = self.state.put(todo_id, copy_atts=entry.get("copy_atts", 0) + 1)
+        logger.info("Copied to %r: %s", list_name, copy["title"])
 
     def check_recurrence(self, planner_id: str, todo_pattern: dict) -> tuple[bool, str]:
         """Read the Planner task back: is the repeat there and the same kind as in To Do?"""
