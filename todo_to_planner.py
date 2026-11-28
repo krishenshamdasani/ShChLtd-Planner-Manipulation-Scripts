@@ -139,6 +139,9 @@ class Auth:
             # The message holds a one-time code (valid ~15 minutes) and the sign-in URL.
             logger.warning("SIGN-IN NEEDED: %s", flow["message"])
             result = self.app.acquire_token_by_device_flow(flow)
+            if "access_token" in result:
+                who = (result.get("id_token_claims") or {}).get("preferred_username", "?")
+                logger.info("Signed in as %s; token cache saved to %s", who, self.cache_file)
         self._save()
         if "access_token" not in result:
             raise RuntimeError(f"Sign-in failed: {result.get('error')}: {result.get('error_description')}")
@@ -473,8 +476,7 @@ def main(argv: list[str] | None = None) -> int:
     while True:
         try:
             moved = mover.run_once()
-            if moved:
-                logger.info("Run finished: %d task(s) %s", moved, "checked" if args.dry_run else "moved")
+            logger.info("Run finished: %d task(s) %s", moved, "checked" if args.dry_run else "moved")
         except Exception:
             logger.exception("Run failed; trying again next interval")
             if args.once:
