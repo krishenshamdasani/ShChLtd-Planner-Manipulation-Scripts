@@ -1,0 +1,8 @@
+# To Do -> Planner background worker. Attach a volume mounted at /data in the Railway
+# service and set WORKER_DATA_DIR=/data (keeps the sign-in and progress across deploys).
+[build]
+builder = "NIXPACKS"
+
+[deploy]
+startCommand = "python todo_to_planner.py"
+restartPolicyType = "ALWAYS"

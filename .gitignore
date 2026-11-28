@@ -1,0 +1,6 @@
+.env
+.venv/
+__pycache__/
+*.tmp
+todo_worker_token_cache.bin
+todo_worker_state.json

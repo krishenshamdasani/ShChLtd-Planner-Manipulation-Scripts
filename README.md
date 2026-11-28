@@ -1,0 +1,47 @@
+# ShChLtd Planner manipulation scripts
+
+Scripts that move and tidy tasks between Microsoft To Do, Planner and SharePoint, run on Railway.
+They call Microsoft Graph signed in as you (delegated permissions).
+
+Setup locally:
+
+```bash
+python -m venv .venv && .venv/bin/pip install -r requirements.txt
+cp .env.example .env   # fill in CLIENT_ID, TENANT_ID, PLANNER_PLAN_ID
+python -m unittest discover -s tests
+```
+
+## `todo_to_planner.py`: To Do -> Planner worker
+
+`todo_to_planner.py` replaces the Power Automate flow "Bus TO DO, 'MOVE' list -> Planner v2
+attachments". It runs as a Railway service. Every 15
+minutes it takes each open task in the To Do list whose name contains "Move to planner" and:
+
+- creates a Planner task in `PLANNER_PLAN_ID` with the title, due date and priority (starred = Important);
+- puts the notes (HTML turned into plain text) in the description;
+- turns the steps into the Planner checklist, ticked steps staying ticked. Steps over Planner's
+  limits (20 items, 100 characters) are listed in the description instead of being dropped;
+- uploads attachments to `ATTACHMENTS_FOLDER/<task title> (<id>)/` on the
+  `ATTACHMENTS_SITE_PATH` site and links them on the Planner task;
+- marks the To Do task completed (never deletes it).
+
+Recurring tasks are moved only once they are due. Completing one makes To Do create the next
+occurrence, which then waits in the list until its own due date, so the series stays in To Do
+and each occurrence reaches Planner on its day. Progress is saved per task in
+`todo_worker_state.json`, so a failed run resumes the same task without creating a duplicate.
+
+The To Do API only takes delegated tokens, so the worker signs in as you (device code) and keeps
+its own MSAL cache in `todo_worker_token_cache.bin` (scopes `Tasks.ReadWrite`,
+`Sites.ReadWrite.All`). It refreshes itself while it runs; if the sign-in lapses, the log shows
+`SIGN-IN NEEDED` with a code to enter at https://microsoft.com/devicelogin.
+
+Railway setup:
+
+1. In the app registration behind `CLIENT_ID`: Authentication -> "Allow public client flows" = Yes.
+2. New Railway service from this repo (it picks up `railway.toml`). Add a volume mounted at `/data`.
+3. Variables: `CLIENT_ID`, `TENANT_ID`, `PLANNER_PLAN_ID`, `WORKER_DATA_DIR=/data`, and any of
+   the optional ones in `.env.example`.
+4. Deploy, open the logs, and complete the `SIGN-IN NEEDED` prompt within 15 minutes.
+5. Turn the Power Automate flow off, so the two don't both move the same task.
+
+Locally: `python todo_to_planner.py --dry-run --once` logs what would move without changing anything.
