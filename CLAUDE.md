@@ -14,23 +14,27 @@ ShCh Ltd, run as Railway services. More scripts will be added; keep each one a s
 - Dedicated Entra app registration for these scripts, separate from the LinkedIn-saved-posts app
   and the claude-mcp-m365 MCP server's apps. Public client (no secret), "Allow public client
   flows" = Yes. Add a Graph scope to the app only when a script needs it, and list it in README.
-- Never delete the user's tasks; complete them instead.
+- Never delete the user's tasks; complete them instead. Only exception, at the owner's request:
+  todo_to_planner.py deletes a recurring To Do task once its series is recreated in Planner.
 - Tests: `python -m unittest discover -s tests`, with Graph faked (no network).
 - Single user, no customers: commit and push straight to `main` (Railway deploys from it). No
   feature branches or PRs; run the tests before pushing.
 
-## todo_to_planner.py (status: built, not yet deployed)
+## todo_to_planner.py (status: deployed on Railway, being tested)
 
 Replaces the Power Automate flow "Bus TO DO, 'MOVE' list -> Planner v2 attachments", which was
 flaky and hard to change. Decisions made with the owner:
 
-- Runs silently in the background on Railway (always-on loop, every 15 min). Not exposed via MCP.
+- Runs silently in the background on Railway (always-on loop, every 15 min; `POLL_MINUTES`).
+  Not exposed via MCP. Logs one line per moved task, `ddd d-mmm-yy: <title>`, and nothing on
+  runs that move nothing.
 - Carries title, notes (HTML -> text), steps -> checklist (ticked state kept; overflow beyond
   20 items / 100 chars goes in the description), due date, star -> priority Important,
   attachments -> SharePoint `/sites/Contractingtasks`, "Attachments from To Do move/<title> (<id>)/",
   linked as Planner references.
-- Recurring tasks move only when due, then are completed, so To Do spawns the next occurrence
-  and the series stays in To Do. (The old flow deleted recurring tasks.)
+- Recurring tasks move as a whole series, immediately: the Planner task gets the same repeat
+  (Planner recurrence, Graph beta; To Do end dates dropped) and the To Do task is deleted, so the
+  series lives only in Planner. (Changed 28-Nov-26 from "move each occurrence when due".)
 - Per-task state file makes reruns resume without duplicate Planner tasks.
 - Planner plan: `PLANNER_PLAN_ID` (the old flow used plan `Zfl6utBymEy9ClrC2bM7PpgAEKnm`,
   group `7a63d853-ff33-4d84-a905-7a0f0cd8b209`); no bucket set unless `PLANNER_BUCKET_ID`.

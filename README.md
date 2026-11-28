@@ -23,11 +23,12 @@ minutes it takes each open task in the To Do list whose name contains "Move to p
   limits (20 items, 100 characters) are listed in the description instead of being dropped;
 - uploads attachments to `ATTACHMENTS_FOLDER/<task title> (<id>)/` on the
   `ATTACHMENTS_SITE_PATH` site and links them on the Planner task;
-- marks the To Do task completed (never deletes it).
+- marks the To Do task completed.
 
-Recurring tasks are moved only once they are due. Completing one makes To Do create the next
-occurrence, which then waits in the list until its own due date, so the series stays in To Do
-and each occurrence reaches Planner on its day. Progress is saved per task in
+A recurring task moves as a whole series, straight away: the Planner task gets the same repeat
+(Planner recurrence, set through the Graph beta API; To Do end dates aren't carried, Planner has
+none), and the To Do task is then deleted so To Do stops creating occurrences. If setting the
+repeat fails, the To Do task is left alone and the worker retries next run. Progress is saved per task in
 `todo_worker_state.json`, so a failed run resumes the same task without creating a duplicate.
 
 The To Do API only takes delegated tokens, so the worker signs in as you (device code) and keeps

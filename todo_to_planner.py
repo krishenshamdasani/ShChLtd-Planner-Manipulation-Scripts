@@ -12,9 +12,10 @@ TODO_SOURCE_LIST and, for each one:
      (ticked steps stay ticked; steps Planner can't hold go into the description);
   4. marks the To Do task completed.
 
-Recurring To Do tasks are only moved once their due date has arrived. Completing one makes
-To Do create the next occurrence, which then waits in the list until it is due, so each
-occurrence lands in Planner on its day and the series stays in To Do.
+A recurring To Do task is moved as a whole series: the Planner task gets the same repeat
+(Planner's recurrence, a Graph beta feature), and the To Do task is then deleted, because
+completing it would make To Do spawn the next occurrence. This is the one case where the
+worker deletes a To Do task, at the owner's request.
 
 Progress per task is saved in a state file, so a run that dies half-way resumes the same
 task on the next run instead of creating a second Planner task.
@@ -58,6 +59,7 @@ HERE = Path(__file__).parent
 load_dotenv(HERE / ".env")
 
 GRAPH = "https://graph.microsoft.com/v1.0"
+GRAPH_BETA = "https://graph.microsoft.com/beta"  # Planner task recurrence is beta-only
 SCOPES = ["Tasks.ReadWrite", "Sites.ReadWrite.All"]
 PLANNER_CHECKLIST_MAX = 20
 PLANNER_CHECKLIST_TITLE_MAX = 100
@@ -260,6 +262,32 @@ def due_date(task: dict) -> date | None:
     return date.fromisoformat(dt[:10]) if dt else None
 
 
+# Pattern fields Planner uses for each recurrence type; the docs say to leave the rest out.
+PATTERN_FIELDS = {
+    "daily": (),
+    "weekly": ("daysOfWeek", "firstDayOfWeek"),
+    "absoluteMonthly": ("dayOfMonth",),
+    "relativeMonthly": ("daysOfWeek", "index"),
+    "absoluteYearly": ("dayOfMonth", "month"),
+    "relativeYearly": ("daysOfWeek", "index", "month"),
+}
+
+
+def planner_pattern(todo_pattern: dict, start: date) -> dict:
+    """A To Do recurrence pattern in the shape Planner accepts. (Planner has no end date.)"""
+    kind = todo_pattern.get("type")
+    if kind not in PATTERN_FIELDS:
+        raise ValueError(f"Unsupported To Do recurrence type {kind!r}")
+    out = {"type": kind, "interval": int(todo_pattern.get("interval") or 1)}
+    for name in PATTERN_FIELDS[kind]:
+        if todo_pattern.get(name) not in (None, "", 0, []):
+            out[name] = todo_pattern[name]
+    if kind == "weekly":
+        out.setdefault("daysOfWeek", [start.strftime("%A").lower()])
+        out.setdefault("firstDayOfWeek", "sunday")
+    return out
+
+
 def planner_priority(importance: str | None) -> int:
     return {"high": 3, "low": 9}.get((importance or "").lower(), 5)
 
@@ -350,13 +378,6 @@ class Mover:
             return None
         return match["id"]
 
-    def should_move(self, task: dict) -> bool:
-        if task.get("recurrence"):
-            due = due_date(task)
-            if due and due > self.today():
-                return False
-        return True
-
     def run_once(self) -> int:
         list_id = self.find_list_id()
         if not list_id:
@@ -365,9 +386,6 @@ class Mover:
         tasks = self.g.get_all(base, params={"$filter": "status ne 'completed'"})
         moved = 0
         for task in tasks:
-            if not self.should_move(task):
-                logger.debug("Waiting: recurring task %r not due yet", task.get("title"))
-                continue
             try:
                 self.move_task(base, task)
                 moved += 1
@@ -423,10 +441,27 @@ class Mover:
                            headers={"If-Match": details["@odata.etag"], "Prefer": "return=minimal"})
             entry = self.state.put(todo_id, details_done=True)
 
-        self.g.request("PATCH", task_url, body={"status": "completed"})
+        recurrence = task.get("recurrence")
+        if recurrence and not entry.get("recurrence_done"):
+            self.set_recurrence(planner_id, recurrence, due_date(task) or self.today())
+            entry = self.state.put(todo_id, recurrence_done=True)
+
+        if recurrence:
+            # The whole series now lives in Planner; completing would spawn the next occurrence.
+            self.g.request("DELETE", task_url)
+        else:
+            self.g.request("PATCH", task_url, body={"status": "completed"})
         self.state.put(todo_id, completed=True)
         d = self.today()
         logger.info("%s %d-%s: %s", d.strftime("%a"), d.day, d.strftime("%b-%y"), title)
+
+    def set_recurrence(self, planner_id: str, recurrence: dict, start: date) -> None:
+        url = f"{GRAPH_BETA}/planner/tasks/{planner_id}"
+        etag = self.g.request("GET", url)["@odata.etag"]
+        schedule = {"pattern": planner_pattern(recurrence.get("pattern") or {}, start),
+                    "patternStartDateTime": f"{start.isoformat()}T12:00:00Z"}
+        self.g.request("PATCH", url, body={"recurrence": {"schedule": schedule}},
+                       headers={"If-Match": etag, "Prefer": "return=minimal"})
 
     # -- SharePoint --
 

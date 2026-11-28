@@ -32,7 +32,7 @@ class FakeResponse:
 class FakeGraph:
     """In-memory To Do list, Planner plan and SharePoint drive behind a requests-like session."""
 
-    def __init__(self, tasks, steps=None, attachments=None, fail_details_patch=0):
+    def __init__(self, tasks, steps=None, attachments=None, fail_details_patch=0, fail_recurrence=0):
         self.tasks = {t["id"]: t for t in tasks}
         self.steps = steps or {}
         self.attachments = attachments or {}
@@ -40,6 +40,8 @@ class FakeGraph:
         self.details = {}
         self.files = {}
         self.fail_details_patch = fail_details_patch
+        self.fail_recurrence = fail_recurrence
+        self.recurrence = {}
         self.calls = []
 
     def request(self, method, url, headers=None, params=None, data=None, timeout=None):
@@ -64,6 +66,20 @@ class FakeGraph:
             if method == "PATCH" and len(rest) == 1:
                 self.tasks[tid].update(body)
                 return FakeResponse(200, self.tasks[tid])
+            if method == "DELETE" and len(rest) == 1:
+                del self.tasks[tid]
+                return FakeResponse(204)
+        if path.startswith(w.GRAPH_BETA + "/planner/tasks/"):
+            pid = path.split("/")[-1]
+            if method == "GET":
+                return FakeResponse(200, {"id": pid, "@odata.etag": 'W/"t"'})
+            if method == "PATCH":
+                assert headers["If-Match"] == 'W/"t"'
+                if self.fail_recurrence:
+                    self.fail_recurrence -= 1
+                    return FakeResponse(400, {"error": {"message": "bad pattern"}})
+                self.recurrence[pid] = body["recurrence"]
+                return FakeResponse(204)
         if method == "POST" and path == "/planner/tasks":
             pid = f"P{len(self.planner) + 1}"
             self.planner[pid] = body
@@ -115,7 +131,10 @@ class MoverTests(unittest.TestCase):
         t = task("T1", "FEB: Start paying VAT", importance="high",
                  body={"content": "I need to start paying that.", "contentType": "text"},
                  dueDateTime={"dateTime": "2026-11-28T00:00:00.0000000", "timeZone": "UTC"},
-                 recurrence={"pattern": {"type": "weekly"}})
+                 recurrence={"pattern": {"type": "weekly", "interval": 1, "daysOfWeek": ["saturday"],
+                                         "firstDayOfWeek": "sunday", "dayOfMonth": 0, "month": 0,
+                                         "index": "first"},
+                             "range": {"type": "noEnd", "startDate": "2026-11-28"}})
         steps = {"T1": [{"displayName": "transfer money from tide", "isChecked": True},
                         {"displayName": "switch DD to be from Starling", "isChecked": False}]}
         fake = FakeGraph([t], steps=steps)
@@ -131,17 +150,41 @@ class MoverTests(unittest.TestCase):
         items = sorted((c["title"], c["isChecked"]) for c in details["checklist"].values())
         self.assertEqual(items, [("switch DD to be from Starling", False),
                                  ("transfer money from tide", True)])
+        self.assertEqual(fake.recurrence["P1"], {"schedule": {
+            "pattern": {"type": "weekly", "interval": 1, "daysOfWeek": ["saturday"],
+                        "firstDayOfWeek": "sunday"},
+            "patternStartDateTime": "2026-11-28T12:00:00Z"}})
+        # The series moved to Planner, so the To Do task is deleted, not completed.
+        self.assertNotIn("T1", fake.tasks)
+
+    def test_one_off_task_is_completed_not_deleted(self):
+        fake = FakeGraph([task("T1")])
+        self.assertEqual(self.mover(fake).run_once(), 1)
         self.assertEqual(fake.tasks["T1"]["status"], "completed")
         self.assertNotIn("DELETE", [c[0] for c in fake.calls])
+        self.assertEqual(fake.recurrence, {})
 
-    def test_recurring_task_waits_until_due(self):
+    def test_recurring_task_moves_now_even_if_not_due(self):
         t = task("T1", dueDateTime={"dateTime": "2026-12-05T00:00:00.0000000"},
-                 recurrence={"pattern": {"type": "weekly"}})
+                 recurrence={"pattern": {"type": "absoluteMonthly", "interval": 1, "dayOfMonth": 5,
+                                         "daysOfWeek": [], "index": "first", "month": 0}})
         fake = FakeGraph([t])
+        self.assertEqual(self.mover(fake).run_once(), 1)
+        self.assertEqual(fake.planner["P1"]["dueDateTime"], "2026-12-05T12:00:00Z")
+        self.assertEqual(fake.recurrence["P1"]["schedule"],
+                         {"pattern": {"type": "absoluteMonthly", "interval": 1, "dayOfMonth": 5},
+                          "patternStartDateTime": "2026-12-05T12:00:00Z"})
+        self.assertNotIn("T1", fake.tasks)
+
+    def test_failed_recurrence_keeps_todo_and_resumes_without_duplicate(self):
+        t = task("T1", recurrence={"pattern": {"type": "daily", "interval": 2}})
+        fake = FakeGraph([t], fail_recurrence=1)
         self.assertEqual(self.mover(fake).run_once(), 0)
-        self.assertEqual(fake.planner, {})
-        self.assertEqual(fake.tasks["T1"]["status"], "notStarted")
-        self.assertEqual(self.mover(fake, today=date(2026, 12, 5)).run_once(), 1)
+        self.assertIn("T1", fake.tasks)  # series not lost while Planner has no repeat
+        self.assertEqual(self.mover(fake).run_once(), 1)
+        self.assertEqual(list(fake.planner), ["P1"])
+        self.assertEqual(fake.recurrence["P1"]["schedule"]["pattern"], {"type": "daily", "interval": 2})
+        self.assertNotIn("T1", fake.tasks)
 
     def test_non_recurring_future_task_moves_now(self):
         fake = FakeGraph([task("T1", dueDateTime={"dateTime": "2027-01-01T00:00:00"})])
