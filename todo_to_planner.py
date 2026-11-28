@@ -401,7 +401,7 @@ class Mover:
                 new["dueDateTime"] = f"{due.isoformat()}T12:00:00Z"
             planner_id = self.g.request("POST", "/planner/tasks", body=new)["id"]
             entry = self.state.put(todo_id, planner_task_id=planner_id, title=title)
-            logger.info("Created Planner task for %r", title)
+            logger.debug("Created Planner task for %r", title)
 
         if not entry.get("details_done"):
             references = {}
@@ -425,11 +425,8 @@ class Mover:
 
         self.g.request("PATCH", task_url, body={"status": "completed"})
         self.state.put(todo_id, completed=True)
-        logger.info("Moved %r -> Planner: due %s, %s, %d step(s), %d attachment(s)%s",
-                    title, due_date(task) or "none",
-                    "Important" if task.get("importance") == "high" else "normal priority",
-                    len(steps), len(attachments),
-                    ", recurring (next occurrence stays in To Do)" if task.get("recurrence") else "")
+        d = self.today()
+        logger.info("%s %d-%s: %s", d.strftime("%a"), d.day, d.strftime("%b-%y"), title)
 
     # -- SharePoint --
 
