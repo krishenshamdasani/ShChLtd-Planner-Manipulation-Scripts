@@ -45,6 +45,6 @@ flaky and hard to change. Decisions made with the owner:
 - Planner plan: `PLANNER_PLAN_ID` (the old flow used plan `Zfl6utBymEy9ClrC2bM7PpgAEKnm`,
   group `7a63d853-ff33-4d84-a905-7a0f0cd8b209`); no bucket set unless `PLANNER_BUCKET_ID`.
 
-Next steps: create the dedicated app registration, create the Railway service (volume at
-`/data`, variables per README), complete the `SIGN-IN NEEDED` prompt in the logs, test with a
-throwaway task, then switch off the Power Automate flow.
+Done 28-Nov-26: app registration, Railway service (volume `/data`), sign-in, Power Automate
+flow switched off. Now: owner testing with copies of tasks, `POLL_MINUTES=1` set on Railway
+for testing (remove afterwards), watching `Repeat OK/FAILED in Planner` log lines.
