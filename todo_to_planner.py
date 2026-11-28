@@ -17,6 +17,11 @@ A recurring To Do task is moved as a whole series: the Planner task gets the sam
 completing it would make To Do spawn the next occurrence. This is the one case where the
 worker deletes a To Do task, at the owner's request.
 
+Plan B, if Planner refuses the repeat: the Planner task stays one-off and the worker adds a
+starred, daily-repeating reminder to the default To Do list, "Make a planned entry recurring
+<weekly/monthly/...>: <title>", linked to the Planner task, then deletes the To Do series as
+above. (Graph can't add a task to My Day.)
+
 Progress per task is saved in a state file, so a run that dies half-way resumes the same
 task on the next run instead of creating a second Planner task.
 
@@ -288,6 +293,21 @@ def planner_pattern(todo_pattern: dict, start: date) -> dict:
     return out
 
 
+def repeat_word(todo_pattern: dict) -> str:
+    """'daily', 'weekly', 'monthly', 'yearly', or 'every 2 weeks' etc."""
+    kind = (todo_pattern.get("type") or "").lower()
+    unit = ("day" if kind == "daily" else "week" if kind == "weekly"
+            else "month" if kind.endswith("monthly") else "year" if kind.endswith("yearly") else "")
+    if not unit:
+        return "regularly"
+    n = int(todo_pattern.get("interval") or 1)
+    return {"day": "daily"}.get(unit, unit + "ly") if n == 1 else f"every {n} {unit}s"
+
+
+def planner_task_url(tenant_id: str, planner_id: str) -> str:
+    return f"https://tasks.office.com/{tenant_id}/Home/Task/{planner_id}"
+
+
 def planner_priority(importance: str | None) -> int:
     return {"high": 3, "low": 9}.get((importance or "").lower(), 5)
 
@@ -443,7 +463,13 @@ class Mover:
 
         recurrence = task.get("recurrence")
         if recurrence and not entry.get("recurrence_done"):
-            self.set_recurrence(planner_id, recurrence, due_date(task) or self.today())
+            try:
+                self.set_recurrence(planner_id, recurrence, due_date(task) or self.today())
+            except (GraphError, ValueError) as e:
+                if isinstance(e, GraphError) and (e.status >= 500 or e.status == 429):
+                    raise  # Graph having a bad moment: retry next run
+                logger.warning("Planner refused the repeat for %r (%s); adding a To Do reminder", title, e)
+                self.add_recurrence_reminder(task, title, planner_id)
             entry = self.state.put(todo_id, recurrence_done=True)
 
         if recurrence:
@@ -462,6 +488,29 @@ class Mover:
                     "patternStartDateTime": f"{start.isoformat()}T12:00:00Z"}
         self.g.request("PATCH", url, body={"recurrence": {"schedule": schedule}},
                        headers={"If-Match": etag, "Prefer": "return=minimal"})
+
+    def add_recurrence_reminder(self, task: dict, title: str, planner_id: str) -> None:
+        """Plan B: a starred, daily To Do in the default list asking for the repeat to be set."""
+        lists = self.g.get_all("/me/todo/lists")
+        default = next((l for l in lists if l.get("wellknownListName") == "defaultList"), None)
+        if default is None:
+            raise RuntimeError("No default To Do list for the repeat reminder")
+        pattern = (task.get("recurrence") or {}).get("pattern") or {}
+        word = repeat_word(pattern)
+        url = planner_task_url(self.cfg.tenant_id, planner_id)
+        today = self.today().isoformat()
+        days = ", ".join(d.capitalize() for d in pattern.get("daysOfWeek") or [])
+        self.g.request("POST", f"/me/todo/lists/{default['id']}/tasks", body={
+            "title": f"Make a planned entry recurring {word}: {title}"[:PLANNER_TITLE_MAX],
+            "importance": "high",
+            "body": {"contentType": "text", "content":
+                     f"Set Repeat = {word}{' on ' + days if days else ''} on the Planner task:\n{url}\n\n"
+                     "Complete this once done (it repeats daily until then)."},
+            "dueDateTime": {"dateTime": f"{today}T00:00:00", "timeZone": self.cfg.tz_name},
+            "recurrence": {"pattern": {"type": "daily", "interval": 1},
+                           "range": {"type": "noEnd", "startDate": today}},
+            "linkedResources": [{"webUrl": url, "applicationName": "Planner", "displayName": title}],
+        })
 
     # -- SharePoint --
 

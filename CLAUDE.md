@@ -35,6 +35,9 @@ flaky and hard to change. Decisions made with the owner:
 - Recurring tasks move as a whole series, immediately: the Planner task gets the same repeat
   (Planner recurrence, Graph beta; To Do end dates dropped) and the To Do task is deleted, so the
   series lives only in Planner. (Changed 28-Nov-26 from "move each occurrence when due".)
+  Plan B if Planner refuses the repeat: Planner task stays one-off and a starred, daily-repeating
+  reminder "Make a planned entry recurring <word>: <title>" with a link to the Planner task goes
+  in the default To Do list (not the move list, or it would be moved). Graph has no My Day.
 - Per-task state file makes reruns resume without duplicate Planner tasks.
 - Planner plan: `PLANNER_PLAN_ID` (the old flow used plan `Zfl6utBymEy9ClrC2bM7PpgAEKnm`,
   group `7a63d853-ff33-4d84-a905-7a0f0cd8b209`); no bucket set unless `PLANNER_BUCKET_ID`.

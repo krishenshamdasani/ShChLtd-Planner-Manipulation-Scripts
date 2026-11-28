@@ -27,8 +27,12 @@ minutes it takes each open task in the To Do list whose name contains "Move to p
 
 A recurring task moves as a whole series, straight away: the Planner task gets the same repeat
 (Planner recurrence, set through the Graph beta API; To Do end dates aren't carried, Planner has
-none), and the To Do task is then deleted so To Do stops creating occurrences. If setting the
-repeat fails, the To Do task is left alone and the worker retries next run. Progress is saved per task in
+none), and the To Do task is then deleted so To Do stops creating occurrences.
+
+Plan B, if Planner refuses the repeat: the Planner task stays one-off, and a starred, daily
+reminder "Make a planned entry recurring <weekly/monthly/...>: <title>" goes into your default
+To Do list (Tasks), linked to the Planner task. Complete it once you've set the repeat by hand.
+Graph can't put tasks in My Day. If Graph is down (5xx), nothing changes and the move is retried. Progress is saved per task in
 `todo_worker_state.json`, so a failed run resumes the same task without creating a duplicate.
 
 The To Do API only takes delegated tokens, so the worker signs in as you (device code) and keeps

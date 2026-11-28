@@ -32,7 +32,8 @@ class FakeResponse:
 class FakeGraph:
     """In-memory To Do list, Planner plan and SharePoint drive behind a requests-like session."""
 
-    def __init__(self, tasks, steps=None, attachments=None, fail_details_patch=0, fail_recurrence=0):
+    def __init__(self, tasks, steps=None, attachments=None, fail_details_patch=0, fail_recurrence=0,
+                 recurrence_status=400):
         self.tasks = {t["id"]: t for t in tasks}
         self.steps = steps or {}
         self.attachments = attachments or {}
@@ -42,6 +43,8 @@ class FakeGraph:
         self.fail_details_patch = fail_details_patch
         self.fail_recurrence = fail_recurrence
         self.recurrence = {}
+        self.recurrence_status = recurrence_status
+        self.reminders = []
         self.calls = []
 
     def request(self, method, url, headers=None, params=None, data=None, timeout=None):
@@ -49,7 +52,9 @@ class FakeGraph:
         body = json.loads(data) if data and headers.get("Content-Type", "").startswith("application/json") else None
         self.calls.append((method, path, params, body))
         if method == "GET" and path == "/me/todo/lists":
-            return FakeResponse(200, {"value": [{"id": "X", "displayName": "Groceries"},
+            return FakeResponse(200, {"value": [{"id": "DEF", "displayName": "Tasks",
+                                                 "wellknownListName": "defaultList"},
+                                                {"id": "X", "displayName": "Groceries"},
                                                 {"id": LIST_ID, "displayName": "Move to planner"}]})
         if method == "GET" and path == BASE:
             assert params == {"$filter": "status ne 'completed'"}
@@ -77,9 +82,12 @@ class FakeGraph:
                 assert headers["If-Match"] == 'W/"t"'
                 if self.fail_recurrence:
                     self.fail_recurrence -= 1
-                    return FakeResponse(400, {"error": {"message": "bad pattern"}})
+                    return FakeResponse(self.recurrence_status, {"error": {"message": "bad pattern"}})
                 self.recurrence[pid] = body["recurrence"]
                 return FakeResponse(204)
+        if method == "POST" and path == "/me/todo/lists/DEF/tasks":
+            self.reminders.append(body)
+            return FakeResponse(201, {"id": "R1", **body})
         if method == "POST" and path == "/planner/tasks":
             pid = f"P{len(self.planner) + 1}"
             self.planner[pid] = body
@@ -176,9 +184,35 @@ class MoverTests(unittest.TestCase):
                           "patternStartDateTime": "2026-12-05T12:00:00Z"})
         self.assertNotIn("T1", fake.tasks)
 
-    def test_failed_recurrence_keeps_todo_and_resumes_without_duplicate(self):
-        t = task("T1", recurrence={"pattern": {"type": "daily", "interval": 2}})
+    def test_refused_recurrence_adds_starred_daily_reminder(self):
+        t = task("T1", "Pay VAT", recurrence={"pattern": {"type": "weekly", "interval": 1,
+                                                          "daysOfWeek": ["saturday"]}})
         fake = FakeGraph([t], fail_recurrence=1)
+        self.assertEqual(self.mover(fake).run_once(), 1)
+        self.assertEqual(fake.recurrence, {})
+        self.assertNotIn("T1", fake.tasks)
+        [r] = fake.reminders
+        url = "https://tasks.office.com/t/Home/Task/P1"
+        self.assertEqual(r["title"], "Make a planned entry recurring weekly: Pay VAT")
+        self.assertEqual(r["importance"], "high")
+        self.assertEqual(r["recurrence"]["pattern"], {"type": "daily", "interval": 1})
+        self.assertEqual(r["dueDateTime"]["dateTime"], "2026-11-28T00:00:00")
+        self.assertEqual(r["linkedResources"][0]["webUrl"], url)
+        self.assertIn(url, r["body"]["content"])
+        self.assertIn("weekly on Saturday", r["body"]["content"])
+        self.mover(fake).run_once()
+        self.assertEqual(len(fake.reminders), 1)
+
+    def test_repeat_word(self):
+        self.assertEqual(w.repeat_word({"type": "daily", "interval": 1}), "daily")
+        self.assertEqual(w.repeat_word({"type": "weekly", "interval": 1}), "weekly")
+        self.assertEqual(w.repeat_word({"type": "relativeMonthly", "interval": 1}), "monthly")
+        self.assertEqual(w.repeat_word({"type": "absoluteYearly", "interval": 1}), "yearly")
+        self.assertEqual(w.repeat_word({"type": "weekly", "interval": 2}), "every 2 weeks")
+
+    def test_graph_outage_on_recurrence_keeps_todo_and_resumes_without_duplicate(self):
+        t = task("T1", recurrence={"pattern": {"type": "daily", "interval": 2}})
+        fake = FakeGraph([t], fail_recurrence=1, recurrence_status=500)
         self.assertEqual(self.mover(fake).run_once(), 0)
         self.assertIn("T1", fake.tasks)  # series not lost while Planner has no repeat
         self.assertEqual(self.mover(fake).run_once(), 1)
