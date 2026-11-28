@@ -186,32 +186,35 @@ class MoverTests(unittest.TestCase):
             "patternStartDateTime": "2026-11-28T12:00:00Z"}})
         # The series moved to Planner, so the To Do task is deleted, not completed.
         self.assertNotIn("T1", fake.tasks)
-        self.assertEqual(fake.copies, {})  # no keep-copy list configured in tests by default
+        self.assertEqual(fake.copies, {})
 
-    def test_keep_copy_list_gets_moved_copy_before_delete(self):
-        self.cfg.keep_copy_list = "From Thoughts App"
-        rec = {"pattern": {"type": "weekly", "interval": 1, "daysOfWeek": ["saturday"]},
-               "range": {"type": "noEnd", "startDate": "2026-11-28"}}
-        t = task("T1", "Pay VAT", importance="high", recurrence=rec,
-                 dueDateTime={"dateTime": "2026-11-28T00:00:00.0000000", "timeZone": "UTC"})
-        steps = {"T1": [{"displayName": "a", "isChecked": True}, {"displayName": "b", "isChecked": False}]}
-        fake = FakeGraph([t], steps=steps)
-        self.assertEqual(self.mover(fake).run_once(), 1)
-        self.assertNotIn("T1", fake.tasks)
+    def test_other_errors_park_one_off_task_after_three_attempts(self):
+        fake = FakeGraph([task("T1", "Call accountant")], fail_details_patch=99)
+        with self.assertLogs("todo_to_planner", "INFO") as logs:
+            for _ in range(2):
+                self.assertEqual(self.mover(fake).run_once(), 0)
+            self.assertEqual(fake.copies, {})
+            self.assertEqual(fake.tasks["T1"]["status"], "notStarted")
+            self.mover(fake).run_once()
+        self.assertEqual(len(logs.output), 3)
+        self.assertIn("Call accountant failed (attempt 1 of 3, will retry): Graph 500", logs.output[0])
+        self.assertIn("ERROR:todo_to_planner:Sat 28-Nov-26: [FAIL MOVE] Call accountant (Graph 500",
+                      logs.output[2])
         [c] = fake.copies.values()
-        self.assertEqual(c["title"], "MOVED Pay VAT")
-        self.assertEqual(c["importance"], "high")
-        self.assertEqual(c["recurrence"], rec)
-        self.assertEqual(c["steps"], [{"displayName": "a", "isChecked": True},
-                                      {"displayName": "b", "isChecked": False}])
+        self.assertEqual(c["title"], "[FAIL MOVE] Call accountant")
+        self.assertEqual(fake.planner, {})                      # its half-made Planner task removed
+        self.assertEqual(fake.tasks["T1"]["status"], "completed")  # one-off: completed, not deleted
+        self.assertNotIn(("DELETE", f"{BASE}/T1"), [c[:2] for c in fake.calls])
 
-    def test_missing_keep_copy_list_means_no_delete(self):
-        self.cfg.keep_copy_list = "Nope"
-        t = task("T1", recurrence={"pattern": {"type": "daily", "interval": 1}})
+    def test_missing_fail_list_keeps_original(self):
+        self.cfg.fail_list = "Nope"
+        t = task("T1", recurrence={"pattern": {"type": "weekly", "interval": 2,
+                                               "daysOfWeek": ["monday", "friday"]}})
         fake = FakeGraph([t])
-        self.mover(fake).run_once()
+        for _ in range(4):
+            self.mover(fake).run_once()
         self.assertIn("T1", fake.tasks)
-        self.assertEqual(list(fake.planner), ["P1"])
+        self.assertEqual(fake.copies, {})
 
     def test_one_off_task_is_completed_not_deleted(self):
         fake = FakeGraph([task("T1")])

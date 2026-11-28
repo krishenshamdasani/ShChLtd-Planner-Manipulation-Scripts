@@ -28,8 +28,9 @@ flaky and hard to change. Decisions made with the owner:
 - Runs silently in the background on Railway (always-on loop, every 15 min; `POLL_MINUTES`).
   Not exposed via MCP. Exactly one log line per task: `ddd d-mmm-yy: <title>`, plus
   ` (repeat OK: weekly on Saturday, next ...)` for recurring ones, or ERROR
-  `ddd d-mmm-yy: [MOVE FAIL recurrence] <title> (<reason>; parked in '<list>')`. Nothing on runs
-  that move nothing (exceptions still log their own traceback).
+  `ddd d-mmm-yy: [MOVE FAIL recurrence]|[FAIL MOVE] <title> (<reason>; parked in '<list>')`;
+  a failed run that will retry logs `<title> failed (attempt n of 3, will retry): <error>`.
+  Nothing on runs that move nothing.
 - Carries title, notes (HTML -> text), steps -> checklist (ticked state kept; overflow beyond
   20 items / 100 chars goes in the description), due date, star -> priority Important,
   attachments -> SharePoint `/sites/Contractingtasks`, "Attachments from To Do move/<title> (<id>)/",
@@ -37,11 +38,14 @@ flaky and hard to change. Decisions made with the owner:
 - Recurring tasks move as a whole series, immediately: the Planner task gets the same repeat
   (Planner recurrence, Graph beta; To Do end dates dropped) and the To Do task is deleted, so the
   series lives only in Planner. (Changed 28-Nov-26 from "move each occurrence when due".)
-  The repeat is read back and logged `Repeat OK in Planner (...)`. If Planner can't hold it
-  (weekly, several days, every 2+ weeks: checked up front; or refused/dropped), the task is NOT
-  moved: copied with its repeat into `FAIL_LIST` ("From Thoughts App") as
-  "[MOVE FAIL recurrence] <title>", original deleted, the worker's own one-off Planner task
-  removed; logged as the task's `[MOVE FAIL recurrence]` line. (Owner's decision 28-Nov-26.) Owner is watching the beta API for a
+  The repeat is read back to confirm it. If Planner can't hold it (weekly, several days, every
+  2+ weeks: checked up front; or refused/dropped), the task is NOT moved but parked as
+  "[MOVE FAIL recurrence] <title>".
+- Parking (owner's decision 28-Nov-26) is the only time a task goes to `FAIL_LIST`
+  ("From Thoughts App"): for the recurrence case, and as "[FAIL MOVE] <title>" for any other
+  error after `MOVE_ATTEMPTS` (3) failed runs in a row. It copies the task (repeat, notes, steps,
+  star, due, attachments up to 3 MB), removes the worker's own Planner task for it, then deletes
+  the original if recurring (else completes it). No list / too-big attachment: original kept. Owner is watching the beta API for a
   few weeks. Plan B is parked (not imported) in `parked/recurrence_reminder.py`, tested by
   `tests/test_recurrence_reminder.py`; wire it in only when the owner says. It adds a starred,
   daily-repeating To Do reminder "Make a planned entry recurring <word>: <title>" linked to the
@@ -52,8 +56,5 @@ flaky and hard to change. Decisions made with the owner:
 
 Done 28-Nov-26: app registration, Railway service (volume `/data`), sign-in, Power Automate
 flow switched off. Now: owner testing with copies of tasks, `POLL_MINUTES=1` set on Railway
-for testing (remove afterwards), watching the `repeat OK` / `MOVE FAIL recurrence` log lines.
-Testing safety net: before deleting a recurring To Do task, a copy titled "MOVED <title>"
-(notes, steps, due, star, repeat, attachments up to 3 MB) goes to `KEEP_COPY_LIST`, default
-"From Thoughts App" in code. Graph can't move tasks between lists. When testing ends, change the
-default to "" (owner's call).
+for testing (remove afterwards), watching the `repeat OK` / `MOVE FAIL` log lines. The
+testing "MOVED" copy was removed on 28-Nov-26.

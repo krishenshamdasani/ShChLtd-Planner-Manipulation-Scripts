@@ -17,17 +17,16 @@ A recurring To Do task is moved as a whole series: the Planner task gets the sam
 completing it would make To Do spawn the next occurrence. This is the one case where the
 worker deletes a To Do task, at the owner's request.
 
-After setting the repeat the worker reads the Planner task back and logs whether the repeat
-is really there. If it isn't, the Planner task stays one-off, the To Do series is left in place
-(and skipped from then on), and the log says so.
-A recurring task whose repeat Planner can't hold (weekly on several days every 2+ weeks, or
-Planner refusing it) is NOT moved: it is copied, repeat and all, into FAIL_LIST (default
-"From Thoughts App") as "[MOVE FAIL recurrence] <title>" and the original deleted, so the
-series carries on there. A Planner task the worker made for it is deleted again.
+After setting the repeat the worker reads the Planner task back to check it is really there.
 
-While testing (KEEP_COPY_LIST set, default "From Thoughts App"), the recurring To Do task is
-copied into that list as "MOVED <title>" (notes, steps, due date, star, repeat) before the
-original is deleted, since Graph can't move a task between lists.
+Tasks that can't be moved are parked in FAIL_LIST (default "From Thoughts App") instead:
+  - "[MOVE FAIL recurrence] <title>": Planner can't hold the repeat (weekly on several days
+    every 2+ weeks, caught up front; or Planner refuses or drops it);
+  - "[FAIL MOVE] <title>": any other error, once it has failed MOVE_ATTEMPTS runs in a row.
+Graph can't move tasks between lists, so parking copies the task (repeat, notes, steps, star,
+due date, attachments) into FAIL_LIST, removes any Planner task the worker made for it, and
+then deletes the original if it repeats (so the series carries on in FAIL_LIST only) or
+completes it if not.
 
 A parked Plan B for that case (a To Do reminder instead) is in parked/recurrence_reminder.py.
 
@@ -74,11 +73,13 @@ HERE = Path(__file__).parent
 load_dotenv(HERE / ".env")
 
 GRAPH = "https://graph.microsoft.com/v1.0"
+RECURRENCE_FAIL = "[MOVE FAIL recurrence]"
 GRAPH_BETA = "https://graph.microsoft.com/beta"  # Planner task recurrence is beta-only
 SCOPES = ["Tasks.ReadWrite", "Sites.ReadWrite.All"]
 PLANNER_CHECKLIST_MAX = 20
 PLANNER_CHECKLIST_TITLE_MAX = 100
 PLANNER_TITLE_MAX = 255
+MOVE_ATTEMPTS = 3  # runs in a row a task may fail before it is parked as "[FAIL MOVE]"
 TODO_ATTACHMENT_MAX = 3 * 1024 * 1024  # To Do's limit for a one-shot attachment upload
 STATE_KEEP_DAYS = 60
 
@@ -95,7 +96,6 @@ class Config:
     bucket_id: str = ""
     source_list: str = "Move to planner"
     fail_list: str = "From Thoughts App"  # where recurring tasks Planner can't repeat go
-    keep_copy_list: str = ""  # testing: copy deleted recurring tasks here as "MOVED <title>"
     sp_hostname: str = "krishenshamdasani.sharepoint.com"
     attachments_site_path: str = "/sites/Contractingtasks"
     attachments_folder: str = "Attachments from To Do move"
@@ -115,7 +115,6 @@ class Config:
             bucket_id=os.getenv("PLANNER_BUCKET_ID", ""),
             source_list=os.getenv("TODO_SOURCE_LIST", "Move to planner"),
             fail_list=os.getenv("FAIL_LIST", "From Thoughts App"),
-            keep_copy_list=os.getenv("KEEP_COPY_LIST", "From Thoughts App"),
             sp_hostname=os.getenv("SP_SITE_HOSTNAME", "krishenshamdasani.sharepoint.com"),
             attachments_site_path=os.getenv("ATTACHMENTS_SITE_PATH", "/sites/Contractingtasks"),
             attachments_folder=os.getenv("ATTACHMENTS_FOLDER", "Attachments from To Do move"),
@@ -435,11 +434,34 @@ class Mover:
             try:
                 self.move_task(base, task)
                 moved += 1
-            except Exception:
-                # One bad task must not stop the rest; it is retried next run.
-                logger.exception("Failed to move %r; will retry next run", task.get("title"))
+            except Exception as e:
+                # One bad task must not stop the rest.
+                self.handle_failure(base, task, e)
         self.state.prune()
         return moved
+
+    def handle_failure(self, base: str, task: dict, error: Exception) -> None:
+        title = (task.get("title") or "Untitled").strip()
+        logger.debug("Move of %r failed", title, exc_info=error)
+        if self.dry_run:
+            logger.error("DRY RUN %r failed: %s", title, error)
+            return
+        entry = self.state.get(task["id"]) or {}
+        if entry.get("move_failed"):
+            # Parking itself failed (e.g. FAIL_LIST missing): keep trying; the original stays.
+            logger.error("%s: could not park %s: %s", self.day_label(), title, error)
+            return
+        attempts = entry.get("attempts", 0) + 1
+        self.state.put(task["id"], attempts=attempts)
+        if attempts < MOVE_ATTEMPTS:
+            logger.error("%s: %s failed (attempt %d of %d, will retry): %s",
+                         self.day_label(), title, attempts, MOVE_ATTEMPTS, error)
+            return
+        self.state.put(task["id"], move_failed=f"{error}"[:300], fail_prefix="[FAIL MOVE]")
+        try:
+            self.move_task(base, task)  # now takes the parking path
+        except Exception as e:
+            logger.error("%s: could not park %s: %s", self.day_label(), title, e)
 
     def move_task(self, base: str, task: dict) -> None:
         todo_id = task["id"]
@@ -458,9 +480,9 @@ class Mover:
         if recurrence and not entry.get("move_failed"):
             ok, reason = planner_can_repeat(recurrence.get("pattern") or {})
             if not ok:
-                entry = self.state.put(todo_id, move_failed=reason)
+                entry = self.state.put(todo_id, move_failed=reason, fail_prefix=RECURRENCE_FAIL)
         if entry.get("move_failed"):
-            self.fail_move(todo_id, task_url, task, steps, attachments, title, entry["move_failed"])
+            self.fail_move(todo_id, task_url, task, steps, attachments, title)
             return
 
         planner_id = entry.get("planner_task_id")
@@ -507,16 +529,12 @@ class Mover:
             if ok:
                 entry = self.state.put(todo_id, repeat_detail=detail)
             else:
-                self.state.put(todo_id, move_failed=detail)
-                self.fail_move(todo_id, task_url, task, steps, attachments, title, detail)
+                self.state.put(todo_id, move_failed=detail, fail_prefix=RECURRENCE_FAIL)
+                self.fail_move(todo_id, task_url, task, steps, attachments, title)
                 return
             entry = self.state.put(todo_id, recurrence_done=True)
 
         if recurrence:
-            if self.cfg.keep_copy_list and not entry.get("copy_done"):
-                self.copy_task(todo_id, task_url, task, steps, attachments,
-                               self.cfg.keep_copy_list, "MOVED")
-                entry = self.state.put(todo_id, copy_done=True)
             # The whole series now lives in Planner; completing would spawn the next occurrence.
             self.g.request("DELETE", task_url)
         else:
@@ -539,9 +557,10 @@ class Mover:
                        headers={"If-Match": etag, "Prefer": "return=minimal"})
 
     def fail_move(self, todo_id: str, task_url: str, task: dict, steps: list[dict],
-                  attachments: list[dict], title: str, reason: str) -> None:
-        """Planner can't hold this repeat: don't move it; park the series in FAIL_LIST instead."""
+                  attachments: list[dict], title: str) -> None:
+        """Don't move this task; park a copy in FAIL_LIST instead."""
         entry = self.state.get(todo_id) or {}
+        reason, prefix = entry["move_failed"], entry.get("fail_prefix", "[FAIL MOVE]")
         planner_id = entry.get("planner_task_id")
         if planner_id and not entry.get("planner_removed"):
             # Only ever the one-off task this worker created for this To Do task moments ago.
@@ -553,14 +572,16 @@ class Mover:
                     raise
             entry = self.state.put(todo_id, planner_removed=True)
         if not entry.get("copy_done"):
-            self.copy_task(todo_id, task_url, task, steps, attachments,
-                           self.cfg.fail_list, "[MOVE FAIL recurrence]")
+            self.copy_task(todo_id, task_url, task, steps, attachments, self.cfg.fail_list, prefix)
             self.state.put(todo_id, copy_done=True)
-        self.g.request("DELETE", task_url)
+        if task.get("recurrence"):
+            self.g.request("DELETE", task_url)  # completing would spawn the next occurrence here
+        else:
+            self.g.request("PATCH", task_url, body={"status": "completed"})
         self.state.put(todo_id, completed=True)
         # The one log line per task.
-        logger.error("%s: [MOVE FAIL recurrence] %s (%s; parked in %r)",
-                     self.day_label(), title, reason, self.cfg.fail_list)
+        logger.error("%s: %s %s (%s; parked in %r)",
+                     self.day_label(), prefix, title, reason, self.cfg.fail_list)
 
     def copy_task(self, todo_id: str, task_url: str, task: dict, steps: list[dict],
                   attachments: list[dict], list_name: str, prefix: str) -> None:

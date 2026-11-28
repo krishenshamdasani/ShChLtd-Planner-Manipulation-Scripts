@@ -32,22 +32,24 @@ none), and the To Do task is then deleted so To Do stops creating occurrences.
 After setting the repeat the worker reads the Planner task back. Each task gets one log line:
 `Sat 28-Nov-26: <title>`, with ` (repeat OK: weekly on Saturday, next ...)` for recurring ones.
 
-If Planner can't hold the repeat (weekly on several days every 2+ weeks is the known case,
-caught before anything is created; or Planner refuses or drops it), the task is NOT moved: it
-is copied, repeat included, into `FAIL_LIST` (default "From Thoughts App") as
-"[MOVE FAIL recurrence] <title>", and the original is deleted, so the series carries on there.
-Any one-off Planner task the worker made for it is removed. Its log line is
-`Sat 28-Nov-26: [MOVE FAIL recurrence] <title> (<reason>; parked in 'From Thoughts App')`.
+Tasks that can't be moved are parked in `FAIL_LIST` (default "From Thoughts App") instead:
 
-While testing, a recurring task is first copied (Graph can't move tasks between lists) into
-`KEEP_COPY_LIST` (default "From Thoughts App") as "MOVED <title>". Copies carry notes, steps,
-due date, star, repeat and attachments (up to 3 MB each). If the list isn't found or an
-attachment is too big, the original isn't deleted and the log says why.
+- `[MOVE FAIL recurrence] <title>`: Planner can't hold the repeat (weekly on several days every
+  2+ weeks is caught before anything is created; or Planner refuses or drops it);
+- `[FAIL MOVE] <title>`: any other error, after 3 runs in a row have failed (each failed run
+  logs `<title> failed (attempt n of 3, will retry): <error>`).
+
+Graph can't move tasks between lists, so parking copies the task (repeat, notes, steps, star,
+due date, attachments up to 3 MB each) into that list, removes any Planner task the worker made
+for it, then deletes the original if it repeats (so the series carries on in the parking list)
+or completes it if not. The log line is e.g.
+`Sat 28-Nov-26: [FAIL MOVE] <title> (<error>; parked in 'From Thoughts App')`. If the list
+isn't found or an attachment is too big, the original is left alone and the log says why.
 
 A Plan B is parked, not live, in `parked/recurrence_reminder.py` (with how to wire it in): on a
 failure it would add a starred, daily reminder "Make a planned entry recurring <weekly/...>:
 <title>" to your default To Do list, linked to the Planner task. If Graph is down (5xx),
-nothing changes and the move is retried next run.
+that counts as a failed run.
 
 Progress is saved per task in
 `todo_worker_state.json`, so a failed run resumes the same task without creating a duplicate.
