@@ -16,6 +16,8 @@ ShCh Ltd, run as Railway services. More scripts will be added; keep each one a s
   flows" = Yes. Add a Graph scope to the app only when a script needs it, and list it in README.
 - Never delete the user's tasks; complete them instead.
 - Tests: `python -m unittest discover -s tests`, with Graph faked (no network).
+- Single user, no customers: commit and push straight to `main` (Railway deploys from it). No
+  feature branches or PRs; run the tests before pushing.
 
 ## todo_to_planner.py (status: built, not yet deployed)
 
