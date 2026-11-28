@@ -425,7 +425,11 @@ class Mover:
 
         self.g.request("PATCH", task_url, body={"status": "completed"})
         self.state.put(todo_id, completed=True)
-        logger.info("Moved %r (%d step(s), %d attachment(s))", title, len(steps), len(attachments))
+        logger.info("Moved %r -> Planner: due %s, %s, %d step(s), %d attachment(s)%s",
+                    title, due_date(task) or "none",
+                    "Important" if task.get("importance") == "high" else "normal priority",
+                    len(steps), len(attachments),
+                    ", recurring (next occurrence stays in To Do)" if task.get("recurrence") else "")
 
     # -- SharePoint --
 
