@@ -37,7 +37,10 @@ its own MSAL cache in `todo_worker_token_cache.bin` (scopes `Tasks.ReadWrite`,
 
 Railway setup:
 
-1. In the app registration behind `CLIENT_ID`: Authentication -> "Allow public client flows" = Yes.
+1. Create a dedicated app registration (Entra -> App registrations -> New registration): single
+   tenant, no redirect URI, no secret. Authentication -> "Allow public client flows" = Yes.
+   API permissions -> Microsoft Graph -> Delegated: `Tasks.ReadWrite`, `Sites.ReadWrite.All`,
+   `offline_access` -> Grant admin consent. Its Application (client) ID is `CLIENT_ID`.
 2. New Railway service from this repo (it picks up `railway.toml`). Add a volume mounted at `/data`.
 3. Variables: `CLIENT_ID`, `TENANT_ID`, `PLANNER_PLAN_ID`, `WORKER_DATA_DIR=/data`, and any of
    the optional ones in `.env.example`.
