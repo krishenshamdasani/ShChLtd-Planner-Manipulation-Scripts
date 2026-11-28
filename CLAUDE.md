@@ -35,7 +35,9 @@ flaky and hard to change. Decisions made with the owner:
 - Recurring tasks move as a whole series, immediately: the Planner task gets the same repeat
   (Planner recurrence, Graph beta; To Do end dates dropped) and the To Do task is deleted, so the
   series lives only in Planner. (Changed 28-Nov-26 from "move each occurrence when due".)
-  Plan B if Planner refuses the repeat: Planner task stays one-off and a starred, daily-repeating
+  The repeat is read back and logged `Repeat OK in Planner (...)` / `Repeat FAILED in Planner`;
+  on failure the To Do series is left in place and skipped. Owner is watching the beta API for a
+  few weeks; don't turn Plan B on until they say. Plan B (`RECURRENCE_REMINDER=1`), if Planner refuses the repeat: Planner task stays one-off and a starred, daily-repeating
   reminder "Make a planned entry recurring <word>: <title>" with a link to the Planner task goes
   in the default To Do list (not the move list, or it would be moved). Graph has no My Day.
 - Per-task state file makes reruns resume without duplicate Planner tasks.

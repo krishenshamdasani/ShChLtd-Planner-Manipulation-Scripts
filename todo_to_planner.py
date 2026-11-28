@@ -17,10 +17,14 @@ A recurring To Do task is moved as a whole series: the Planner task gets the sam
 completing it would make To Do spawn the next occurrence. This is the one case where the
 worker deletes a To Do task, at the owner's request.
 
-Plan B, if Planner refuses the repeat: the Planner task stays one-off and the worker adds a
-starred, daily-repeating reminder to the default To Do list, "Make a planned entry recurring
-<weekly/monthly/...>: <title>", linked to the Planner task, then deletes the To Do series as
-above. (Graph can't add a task to My Day.)
+After setting the repeat the worker reads the Planner task back and logs whether the repeat
+is really there. If it isn't, the Planner task stays one-off, the To Do series is left in place
+(and skipped from then on), and the log says so.
+
+Plan B, off unless RECURRENCE_REMINDER=1: instead of leaving the To Do series, add a starred,
+daily-repeating reminder to the default To Do list, "Make a planned entry recurring
+<weekly/monthly/...>: <title>", linked to the Planner task, then delete the series.
+(Graph can't add a task to My Day.)
 
 Progress per task is saved in a state file, so a run that dies half-way resumes the same
 task on the next run instead of creating a second Planner task.
@@ -88,6 +92,7 @@ class Config:
     attachments_folder: str = "Attachments from To Do move"
     poll_minutes: float = 15
     tz_name: str = "Europe/London"
+    recurrence_reminder: bool = False  # Plan B; off until the owner says otherwise
     data_dir: Path = field(default_factory=lambda: HERE)
 
     @classmethod
@@ -107,6 +112,7 @@ class Config:
             poll_minutes=float(os.getenv("POLL_MINUTES", "15")),
             tz_name=os.getenv("TZ_NAME", "Europe/London"),
             data_dir=Path(os.getenv("WORKER_DATA_DIR", str(HERE))),
+            recurrence_reminder=os.getenv("RECURRENCE_REMINDER", "").lower() in ("1", "true", "yes"),
         )
 
 
@@ -406,6 +412,8 @@ class Mover:
         tasks = self.g.get_all(base, params={"$filter": "status ne 'completed'"})
         moved = 0
         for task in tasks:
+            if (self.state.get(task["id"]) or {}).get("recurrence_failed"):
+                continue  # repeat couldn't be set; series left in To Do (already logged)
             try:
                 self.move_task(base, task)
                 moved += 1
@@ -465,10 +473,19 @@ class Mover:
         if recurrence and not entry.get("recurrence_done"):
             try:
                 self.set_recurrence(planner_id, recurrence, due_date(task) or self.today())
+                ok, detail = self.check_recurrence(planner_id, recurrence.get("pattern") or {})
             except (GraphError, ValueError) as e:
                 if isinstance(e, GraphError) and (e.status >= 500 or e.status == 429):
                     raise  # Graph having a bad moment: retry next run
-                logger.warning("Planner refused the repeat for %r (%s); adding a To Do reminder", title, e)
+                ok, detail = False, str(e)
+            if ok:
+                logger.info("Repeat OK in Planner (%s): %s", detail, title)
+            else:
+                logger.error("Repeat FAILED in Planner: %s (%s)", title, detail)
+                if not self.cfg.recurrence_reminder:
+                    self.state.put(todo_id, recurrence_failed=True)
+                    logger.error("Left the recurring task in To Do; Planner has a one-off copy: %s", title)
+                    return
                 self.add_recurrence_reminder(task, title, planner_id)
             entry = self.state.put(todo_id, recurrence_done=True)
 
@@ -488,6 +505,21 @@ class Mover:
                     "patternStartDateTime": f"{start.isoformat()}T12:00:00Z"}
         self.g.request("PATCH", url, body={"recurrence": {"schedule": schedule}},
                        headers={"If-Match": etag, "Prefer": "return=minimal"})
+
+    def check_recurrence(self, planner_id: str, todo_pattern: dict) -> tuple[bool, str]:
+        """Read the Planner task back: is the repeat there and the same kind as in To Do?"""
+        got = self.g.request("GET", f"{GRAPH_BETA}/planner/tasks/{planner_id}")
+        schedule = (got.get("recurrence") or {}).get("schedule") or {}
+        pattern = schedule.get("pattern") or {}
+        if not pattern:
+            return False, "Planner task has no repeat after setting it"
+        days = ", ".join(d.capitalize() for d in pattern.get("daysOfWeek") or [])
+        detail = repeat_word(pattern) + (f" on {days}" if days else "")
+        if (pattern.get("type"), int(pattern.get("interval") or 1)) != \
+                (todo_pattern.get("type"), int(todo_pattern.get("interval") or 1)):
+            return False, f"Planner repeats {detail}, To Do repeated {repeat_word(todo_pattern)}"
+        nxt = (schedule.get("nextOccurrenceDateTime") or "")[:10]
+        return True, detail + (f", next {nxt}" if nxt else "")
 
     def add_recurrence_reminder(self, task: dict, title: str, planner_id: str) -> None:
         """Plan B: a starred, daily To Do in the default list asking for the repeat to be set."""

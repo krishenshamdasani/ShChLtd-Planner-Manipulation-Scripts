@@ -33,7 +33,7 @@ class FakeGraph:
     """In-memory To Do list, Planner plan and SharePoint drive behind a requests-like session."""
 
     def __init__(self, tasks, steps=None, attachments=None, fail_details_patch=0, fail_recurrence=0,
-                 recurrence_status=400):
+                 recurrence_status=400, ignore_recurrence=False):
         self.tasks = {t["id"]: t for t in tasks}
         self.steps = steps or {}
         self.attachments = attachments or {}
@@ -44,6 +44,7 @@ class FakeGraph:
         self.fail_recurrence = fail_recurrence
         self.recurrence = {}
         self.recurrence_status = recurrence_status
+        self.ignore_recurrence = ignore_recurrence
         self.reminders = []
         self.calls = []
 
@@ -77,13 +78,15 @@ class FakeGraph:
         if path.startswith(w.GRAPH_BETA + "/planner/tasks/"):
             pid = path.split("/")[-1]
             if method == "GET":
-                return FakeResponse(200, {"id": pid, "@odata.etag": 'W/"t"'})
+                return FakeResponse(200, {"id": pid, "@odata.etag": 'W/"t"',
+                                          "recurrence": self.recurrence.get(pid)})
             if method == "PATCH":
                 assert headers["If-Match"] == 'W/"t"'
                 if self.fail_recurrence:
                     self.fail_recurrence -= 1
                     return FakeResponse(self.recurrence_status, {"error": {"message": "bad pattern"}})
-                self.recurrence[pid] = body["recurrence"]
+                if not self.ignore_recurrence:
+                    self.recurrence[pid] = body["recurrence"]
                 return FakeResponse(204)
         if method == "POST" and path == "/me/todo/lists/DEF/tasks":
             self.reminders.append(body)
@@ -184,7 +187,38 @@ class MoverTests(unittest.TestCase):
                           "patternStartDateTime": "2026-12-05T12:00:00Z"})
         self.assertNotIn("T1", fake.tasks)
 
+    def test_repeat_is_checked_and_logged(self):
+        t = task("T1", "Pay VAT", recurrence={"pattern": {"type": "weekly", "interval": 1,
+                                                          "daysOfWeek": ["saturday"]}})
+        with self.assertLogs("todo_to_planner", "INFO") as logs:
+            self.mover(FakeGraph([t])).run_once()
+        self.assertIn("Repeat OK in Planner (weekly on Saturday): Pay VAT", "\n".join(logs.output))
+
+    def test_refused_recurrence_without_plan_b_leaves_series_in_todo(self):
+        t = task("T1", "Pay VAT", recurrence={"pattern": {"type": "weekly", "interval": 1}})
+        fake = FakeGraph([t], fail_recurrence=1)
+        with self.assertLogs("todo_to_planner", "INFO") as logs:
+            self.mover(fake).run_once()
+        out = "\n".join(logs.output)
+        self.assertIn("Repeat FAILED in Planner: Pay VAT", out)
+        self.assertNotIn("Sat 28-Nov-26", out)
+        self.assertEqual(fake.tasks["T1"]["status"], "notStarted")  # series untouched
+        self.assertEqual(fake.reminders, [])
+        calls = len(fake.calls)
+        self.mover(fake).run_once()  # skipped from now on: no retry, no second Planner task
+        self.assertEqual(list(fake.planner), ["P1"])
+        self.assertFalse([c for c in fake.calls[calls:] if c[0] != "GET"])
+
+    def test_silently_ignored_recurrence_counts_as_failed(self):
+        t = task("T1", "Pay VAT", recurrence={"pattern": {"type": "daily", "interval": 1}})
+        fake = FakeGraph([t], ignore_recurrence=True)
+        with self.assertLogs("todo_to_planner", "INFO") as logs:
+            self.mover(fake).run_once()
+        self.assertIn("Repeat FAILED in Planner: Pay VAT (Planner task has no repeat", "\n".join(logs.output))
+        self.assertIn("T1", fake.tasks)
+
     def test_refused_recurrence_adds_starred_daily_reminder(self):
+        self.cfg.recurrence_reminder = True
         t = task("T1", "Pay VAT", recurrence={"pattern": {"type": "weekly", "interval": 1,
                                                           "daysOfWeek": ["saturday"]}})
         fake = FakeGraph([t], fail_recurrence=1)
