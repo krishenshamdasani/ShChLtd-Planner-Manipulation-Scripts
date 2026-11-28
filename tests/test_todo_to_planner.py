@@ -46,6 +46,7 @@ class FakeGraph:
         self.recurrence_status = recurrence_status
         self.ignore_recurrence = ignore_recurrence
         self.reminders = []
+        self.copies = {}
         self.calls = []
 
     def request(self, method, url, headers=None, params=None, data=None, timeout=None):
@@ -56,6 +57,7 @@ class FakeGraph:
             return FakeResponse(200, {"value": [{"id": "DEF", "displayName": "Tasks",
                                                  "wellknownListName": "defaultList"},
                                                 {"id": "X", "displayName": "Groceries"},
+                                                {"id": "KEEP", "displayName": "From Thoughts App"},
                                                 {"id": LIST_ID, "displayName": "Move to planner"}]})
         if method == "GET" and path == BASE:
             assert params == {"$filter": "status ne 'completed'"}
@@ -88,6 +90,13 @@ class FakeGraph:
                 if not self.ignore_recurrence:
                     self.recurrence[pid] = body["recurrence"]
                 return FakeResponse(204)
+        if method == "POST" and path == "/me/todo/lists/KEEP/tasks":
+            cid = f"C{len(self.copies) + 1}"
+            self.copies[cid] = {**body, "steps": []}
+            return FakeResponse(201, {"id": cid, **body})
+        if method == "POST" and path.startswith("/me/todo/lists/KEEP/tasks/"):
+            self.copies[path.split("/")[6]]["steps"].append(body)
+            return FakeResponse(201, body)
         if method == "POST" and path == "/me/todo/lists/DEF/tasks":
             self.reminders.append(body)
             return FakeResponse(201, {"id": "R1", **body})
@@ -167,6 +176,32 @@ class MoverTests(unittest.TestCase):
             "patternStartDateTime": "2026-11-28T12:00:00Z"}})
         # The series moved to Planner, so the To Do task is deleted, not completed.
         self.assertNotIn("T1", fake.tasks)
+        self.assertEqual(fake.copies, {})  # no keep-copy list configured in tests by default
+
+    def test_keep_copy_list_gets_moved_copy_before_delete(self):
+        self.cfg.keep_copy_list = "From Thoughts App"
+        rec = {"pattern": {"type": "weekly", "interval": 1, "daysOfWeek": ["saturday"]},
+               "range": {"type": "noEnd", "startDate": "2026-11-28"}}
+        t = task("T1", "Pay VAT", importance="high", recurrence=rec,
+                 dueDateTime={"dateTime": "2026-11-28T00:00:00.0000000", "timeZone": "UTC"})
+        steps = {"T1": [{"displayName": "a", "isChecked": True}, {"displayName": "b", "isChecked": False}]}
+        fake = FakeGraph([t], steps=steps)
+        self.assertEqual(self.mover(fake).run_once(), 1)
+        self.assertNotIn("T1", fake.tasks)
+        [c] = fake.copies.values()
+        self.assertEqual(c["title"], "MOVED Pay VAT")
+        self.assertEqual(c["importance"], "high")
+        self.assertEqual(c["recurrence"], rec)
+        self.assertEqual(c["steps"], [{"displayName": "a", "isChecked": True},
+                                      {"displayName": "b", "isChecked": False}])
+
+    def test_missing_keep_copy_list_means_no_delete(self):
+        self.cfg.keep_copy_list = "Nope"
+        t = task("T1", recurrence={"pattern": {"type": "daily", "interval": 1}})
+        fake = FakeGraph([t])
+        self.mover(fake).run_once()
+        self.assertIn("T1", fake.tasks)
+        self.assertEqual(list(fake.planner), ["P1"])
 
     def test_one_off_task_is_completed_not_deleted(self):
         fake = FakeGraph([task("T1")])

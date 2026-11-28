@@ -48,3 +48,7 @@ flaky and hard to change. Decisions made with the owner:
 Done 28-Nov-26: app registration, Railway service (volume `/data`), sign-in, Power Automate
 flow switched off. Now: owner testing with copies of tasks, `POLL_MINUTES=1` set on Railway
 for testing (remove afterwards), watching `Repeat OK/FAILED in Planner` log lines.
+Testing safety net: before deleting a recurring To Do task, a copy titled "MOVED <title>"
+(notes, steps, due, star, repeat; not attachments) goes to `KEEP_COPY_LIST`, default
+"From Thoughts App" in code. Graph can't move tasks between lists. When testing ends, change the
+default to "" (owner's call).

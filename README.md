@@ -34,6 +34,11 @@ After setting the repeat the worker reads the Planner task back and logs
 <title> (<reason>)`. On a failure the Planner task stays one-off and the To Do series is left
 where it is (and skipped from then on), so nothing is lost.
 
+While testing, a recurring task is first copied (Graph can't move tasks between lists) into
+`KEEP_COPY_LIST` (default "From Thoughts App") as "MOVED <title>", with notes, steps, due date,
+star and repeat (attachments stay in SharePoint/Planner). If that list isn't found, the original
+isn't deleted.
+
 A Plan B is parked, not live, in `parked/recurrence_reminder.py` (with how to wire it in): on a
 failure it would add a starred, daily reminder "Make a planned entry recurring <weekly/...>:
 <title>" to your default To Do list, linked to the Planner task. If Graph is down (5xx),
