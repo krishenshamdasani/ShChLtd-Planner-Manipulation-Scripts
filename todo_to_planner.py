@@ -477,7 +477,7 @@ def main(argv: list[str] | None = None) -> int:
     while True:
         try:
             moved = mover.run_once()
-            logger.info("Run finished: %d task(s) %s", moved, "checked" if args.dry_run else "moved")
+            logger.debug("Run finished: %d task(s) %s", moved, "checked" if args.dry_run else "moved")
         except Exception:
             logger.exception("Run failed; trying again next interval")
             if args.once:
