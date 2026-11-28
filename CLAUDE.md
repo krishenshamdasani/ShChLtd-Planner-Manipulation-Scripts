@@ -26,8 +26,10 @@ Replaces the Power Automate flow "Bus TO DO, 'MOVE' list -> Planner v2 attachmen
 flaky and hard to change. Decisions made with the owner:
 
 - Runs silently in the background on Railway (always-on loop, every 15 min; `POLL_MINUTES`).
-  Not exposed via MCP. Logs one line per moved task, `ddd d-mmm-yy: <title>`, and nothing on
-  runs that move nothing.
+  Not exposed via MCP. Exactly one log line per task: `ddd d-mmm-yy: <title>`, plus
+  ` (repeat OK: weekly on Saturday, next ...)` for recurring ones, or ERROR
+  `ddd d-mmm-yy: [MOVE FAIL recurrence] <title> (<reason>; parked in '<list>')`. Nothing on runs
+  that move nothing (exceptions still log their own traceback).
 - Carries title, notes (HTML -> text), steps -> checklist (ticked state kept; overflow beyond
   20 items / 100 chars goes in the description), due date, star -> priority Important,
   attachments -> SharePoint `/sites/Contractingtasks`, "Attachments from To Do move/<title> (<id>)/",
@@ -39,7 +41,7 @@ flaky and hard to change. Decisions made with the owner:
   (weekly, several days, every 2+ weeks: checked up front; or refused/dropped), the task is NOT
   moved: copied with its repeat into `FAIL_LIST` ("From Thoughts App") as
   "[MOVE FAIL recurrence] <title>", original deleted, the worker's own one-off Planner task
-  removed; log `Repeat FAILED in Planner, not moved`. (Owner's decision 28-Nov-26.) Owner is watching the beta API for a
+  removed; logged as the task's `[MOVE FAIL recurrence]` line. (Owner's decision 28-Nov-26.) Owner is watching the beta API for a
   few weeks. Plan B is parked (not imported) in `parked/recurrence_reminder.py`, tested by
   `tests/test_recurrence_reminder.py`; wire it in only when the owner says. It adds a starred,
   daily-repeating To Do reminder "Make a planned entry recurring <word>: <title>" linked to the
@@ -50,7 +52,7 @@ flaky and hard to change. Decisions made with the owner:
 
 Done 28-Nov-26: app registration, Railway service (volume `/data`), sign-in, Power Automate
 flow switched off. Now: owner testing with copies of tasks, `POLL_MINUTES=1` set on Railway
-for testing (remove afterwards), watching `Repeat OK/FAILED in Planner` log lines.
+for testing (remove afterwards), watching the `repeat OK` / `MOVE FAIL recurrence` log lines.
 Testing safety net: before deleting a recurring To Do task, a copy titled "MOVED <title>"
 (notes, steps, due, star, repeat, attachments up to 3 MB) goes to `KEEP_COPY_LIST`, default
 "From Thoughts App" in code. Graph can't move tasks between lists. When testing ends, change the

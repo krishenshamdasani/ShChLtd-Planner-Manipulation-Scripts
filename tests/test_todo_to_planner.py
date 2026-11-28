@@ -237,7 +237,8 @@ class MoverTests(unittest.TestCase):
                                                           "daysOfWeek": ["saturday"]}})
         with self.assertLogs("todo_to_planner", "INFO") as logs:
             self.mover(FakeGraph([t])).run_once()
-        self.assertIn("Repeat OK in Planner (weekly on Saturday): Pay VAT", "\n".join(logs.output))
+        self.assertEqual([l.split(":", 2)[2] for l in logs.output],
+                         ["Sat 28-Nov-26: Pay VAT (repeat OK: weekly on Saturday)"])
 
     def test_unrepeatable_pattern_is_not_moved_but_parked_with_its_repeat(self):
         rec = {"pattern": {"type": "weekly", "interval": 3, "daysOfWeek": ["friday", "saturday"]},
@@ -249,8 +250,9 @@ class MoverTests(unittest.TestCase):
         with self.assertLogs("todo_to_planner", "INFO") as logs:
             self.mover(fake).run_once()
         out = "\n".join(logs.output)
-        self.assertIn("Repeat FAILED in Planner, not moved: recurring test (Planner can't repeat every 3 weeks", out)
-        self.assertNotIn("Sat 28-Nov-26", out)
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("ERROR:todo_to_planner:Sat 28-Nov-26: [MOVE FAIL recurrence] recurring test "
+                      "(Planner can't repeat every 3 weeks on 2 days; parked in 'From Thoughts App')", out)
         self.assertEqual(fake.planner, {})          # nothing created in Planner
         self.assertEqual(fake.files, {})            # nothing uploaded to SharePoint
         self.assertNotIn("T1", fake.tasks)
@@ -266,7 +268,8 @@ class MoverTests(unittest.TestCase):
         fake = FakeGraph([t], fail_recurrence=1)
         with self.assertLogs("todo_to_planner", "INFO") as logs:
             self.mover(fake).run_once()
-        self.assertIn("Repeat FAILED in Planner, not moved: Pay VAT", "\n".join(logs.output))
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("[MOVE FAIL recurrence] Pay VAT", logs.output[0])
         self.assertEqual(fake.planner, {})          # its own one-off Planner task removed
         self.assertNotIn("T1", fake.tasks)
         [c] = fake.copies.values()

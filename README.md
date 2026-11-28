@@ -29,15 +29,15 @@ A recurring task moves as a whole series, straight away: the Planner task gets t
 (Planner recurrence, set through the Graph beta API; To Do end dates aren't carried, Planner has
 none), and the To Do task is then deleted so To Do stops creating occurrences.
 
-After setting the repeat the worker reads the Planner task back and logs
-`Repeat OK in Planner (weekly on Saturday, next ...): <title>`.
+After setting the repeat the worker reads the Planner task back. Each task gets one log line:
+`Sat 28-Nov-26: <title>`, with ` (repeat OK: weekly on Saturday, next ...)` for recurring ones.
 
 If Planner can't hold the repeat (weekly on several days every 2+ weeks is the known case,
 caught before anything is created; or Planner refuses or drops it), the task is NOT moved: it
 is copied, repeat included, into `FAIL_LIST` (default "From Thoughts App") as
 "[MOVE FAIL recurrence] <title>", and the original is deleted, so the series carries on there.
-Any one-off Planner task the worker made for it is removed. The log says
-`Repeat FAILED in Planner, not moved: <title> (<reason>)`.
+Any one-off Planner task the worker made for it is removed. Its log line is
+`Sat 28-Nov-26: [MOVE FAIL recurrence] <title> (<reason>; parked in 'From Thoughts App')`.
 
 While testing, a recurring task is first copied (Graph can't move tasks between lists) into
 `KEEP_COPY_LIST` (default "From Thoughts App") as "MOVED <title>". Copies carry notes, steps,

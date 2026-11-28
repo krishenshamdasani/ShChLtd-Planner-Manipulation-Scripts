@@ -505,7 +505,7 @@ class Mover:
                     raise  # Graph having a bad moment: retry next run
                 ok, detail = False, str(e)
             if ok:
-                logger.info("Repeat OK in Planner (%s): %s", detail, title)
+                entry = self.state.put(todo_id, repeat_detail=detail)
             else:
                 self.state.put(todo_id, move_failed=detail)
                 self.fail_move(todo_id, task_url, task, steps, attachments, title, detail)
@@ -522,8 +522,13 @@ class Mover:
         else:
             self.g.request("PATCH", task_url, body={"status": "completed"})
         self.state.put(todo_id, completed=True)
+        # The one log line per task.
+        repeat = f" (repeat OK: {entry.get('repeat_detail', '?')})" if recurrence else ""
+        logger.info("%s: %s%s", self.day_label(), title, repeat)
+
+    def day_label(self) -> str:
         d = self.today()
-        logger.info("%s %d-%s: %s", d.strftime("%a"), d.day, d.strftime("%b-%y"), title)
+        return f"{d.strftime('%a')} {d.day}-{d.strftime('%b-%y')}"
 
     def set_recurrence(self, planner_id: str, recurrence: dict, start: date) -> None:
         url = f"{GRAPH_BETA}/planner/tasks/{planner_id}"
@@ -537,9 +542,6 @@ class Mover:
                   attachments: list[dict], title: str, reason: str) -> None:
         """Planner can't hold this repeat: don't move it; park the series in FAIL_LIST instead."""
         entry = self.state.get(todo_id) or {}
-        if not entry.get("fail_logged"):
-            logger.error("Repeat FAILED in Planner, not moved: %s (%s)", title, reason)
-            entry = self.state.put(todo_id, fail_logged=True)
         planner_id = entry.get("planner_task_id")
         if planner_id and not entry.get("planner_removed"):
             # Only ever the one-off task this worker created for this To Do task moments ago.
@@ -556,6 +558,9 @@ class Mover:
             self.state.put(todo_id, copy_done=True)
         self.g.request("DELETE", task_url)
         self.state.put(todo_id, completed=True)
+        # The one log line per task.
+        logger.error("%s: [MOVE FAIL recurrence] %s (%s; parked in %r)",
+                     self.day_label(), title, reason, self.cfg.fail_list)
 
     def copy_task(self, todo_id: str, task_url: str, task: dict, steps: list[dict],
                   attachments: list[dict], list_name: str, prefix: str) -> None:
@@ -591,7 +596,7 @@ class Mover:
                 "contentBytes": base64.b64encode(content).decode("ascii"),
             })
             entry = self.state.put(todo_id, copy_atts=entry.get("copy_atts", 0) + 1)
-        logger.info("Copied to %r: %s", list_name, copy["title"])
+        logger.debug("Copied to %r: %s", list_name, copy["title"])
 
     def check_recurrence(self, planner_id: str, todo_pattern: dict) -> tuple[bool, str]:
         """Read the Planner task back: is the repeat there and the same kind as in To Do?"""
